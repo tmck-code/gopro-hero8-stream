@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
-from ..errors import GoProError
+from ..errors import CameraUnavailable, GoProError
 
 _UNSET = object()
 
@@ -51,6 +51,8 @@ class RemoteControl:
             async with self._get_session().request(method, f'{self.base_url}{path}', **kwargs) as response:
                 if response.status < 200 or response.status >= 300:
                     message = await self._error_message(response)
+                    if response.status == 503:
+                        raise CameraUnavailable(message)
                     raise GoProError(message)
                 if not parse_json:
                     return None

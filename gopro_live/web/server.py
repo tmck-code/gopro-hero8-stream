@@ -11,7 +11,7 @@ from typing import Any
 
 from aiohttp import web
 
-from ..errors import GoProError
+from ..errors import CameraUnavailable, GoProError
 from .hls import HlsProxy
 from .monitor import MediaMtxMonitor
 from .service import Control
@@ -27,6 +27,8 @@ async def _api_error_middleware(request: web.Request, handler: RequestHandler) -
         return await handler(request)
     try:
         return await handler(request)
+    except CameraUnavailable as exc:
+        return web.json_response({'error': str(exc)}, status=503)
     except GoProError as exc:
         return web.json_response({'error': str(exc)}, status=400)
     except TimeoutError:

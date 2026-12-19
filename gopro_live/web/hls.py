@@ -2,9 +2,17 @@ from __future__ import annotations
 
 import logging
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from aiohttp import ClientConnectionResetError, ClientError, ClientSession, ClientTimeout, web
 
 logger = logging.getLogger(__name__)
+
+_CLIENT_WRITE_ERRORS = (
+    ClientConnectionResetError,
+    ConnectionResetError,
+    BrokenPipeError,
+    ClientError,
+    OSError,
+)
 
 _PASS_RESPONSE_HEADERS = (
     'Content-Type',
@@ -110,12 +118,20 @@ class HlsProxy:
                 response.headers['Location'] = rewrite_location(location)
             for cookie in upstream.headers.getall('Set-Cookie', []):
                 response.headers.add('Set-Cookie', rewrite_cookie(cookie))
-            await response.prepare(request)
+            try:
+                await response.prepare(request)
+            except _CLIENT_WRITE_ERRORS as exc:
+                logger.debug('HLS client disconnected before response for %s: %s', url, exc)
+                return response
             if request.method != 'HEAD':
                 try:
                     async for chunk in upstream.content.iter_chunked(65536):
                         await response.write(chunk)
-                except (ClientError, OSError):
-                    logger.debug('HLS upstream stream ended early for %s', url)
-            await response.write_eof()
+                except _CLIENT_WRITE_ERRORS as exc:
+                    logger.debug('HLS stream ended early for %s: %s', url, exc)
+                    return response
+            try:
+                await response.write_eof()
+            except _CLIENT_WRITE_ERRORS as exc:
+                logger.debug('HLS client disconnected at end of %s: %s', url, exc)
             return response

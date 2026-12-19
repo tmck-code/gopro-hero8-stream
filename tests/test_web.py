@@ -9,7 +9,7 @@ from typing import Any
 import aiohttp
 import pytest
 
-from gopro_live.errors import GoProError
+from gopro_live.errors import CameraUnavailable, GoProError
 from gopro_live.settings import CATALOG, SettingCatalog
 from gopro_live.stream import StreamOptions
 from gopro_live.web import CameraWebService, WebServer
@@ -864,3 +864,28 @@ async def test_dashboard_audio_denoise_spectrum_and_band_limit() -> None:
             'is-band-limited',
         ):
             assert needle in js
+
+
+@pytest.mark.asyncio
+async def test_camera_unavailable_maps_to_503_and_auth_runs_first() -> None:
+    message = 'camera disconnected; reconnecting…'
+    control = FakeControl()
+    control.errors['status'] = CameraUnavailable(message)
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/api/status') as response:
+            assert response.status == 503
+            assert response.content_type == 'application/json'
+            assert await response.json() == {'error': message}
+
+    control = FakeControl()
+    control.errors['status'] = CameraUnavailable(message)
+    async with running_server(control, auth_token='secret') as (_, base, session):
+        async with session.get(f'{base}/api/status') as response:
+            assert response.status == 401
+            assert await response.json() == {'error': 'unauthorized'}
+        async with session.get(
+            f'{base}/api/status',
+            headers={'Authorization': 'Bearer secret'},
+        ) as response:
+            assert response.status == 503
+            assert await response.json() == {'error': message}

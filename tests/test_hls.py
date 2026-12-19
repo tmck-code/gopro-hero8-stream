@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import socket
+import struct
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import aiohttp
 import pytest
-from aiohttp import web
+from aiohttp import ClientConnectionResetError, web
+from aiohttp.test_utils import make_mocked_request
+from multidict import CIMultiDict
 
 from gopro_live.web import HlsProxy, WebServer
 from gopro_live.web.hls import rewrite_cookie, rewrite_location
@@ -54,6 +59,7 @@ class DummyControl:
 class Upstream:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
+        self.slow_closed = asyncio.Event()
 
 
 @asynccontextmanager
@@ -128,11 +134,27 @@ async def upstream_server() -> AsyncIterator[tuple[str, Upstream]]:
     async def external_redirect(request: web.Request) -> web.Response:
         return web.Response(status=302, headers={'Location': 'https://example.com/live/x'})
 
+    async def slow(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(status=200, headers={'Content-Type': 'video/mp2t'})
+        await response.prepare(request)
+        try:
+            for _ in range(400):
+                await response.write(b'x' * 65536)
+                await asyncio.sleep(0.005)
+        except (ConnectionResetError, OSError):
+            upstream.slow_closed.set()
+            return response
+        except asyncio.CancelledError:
+            upstream.slow_closed.set()
+            raise
+        return response
+
     app = web.Application(middlewares=[record])
     app.router.add_get('/live/gopro/index.m3u8', index)
     app.router.add_get('/live/gopro/cookies', cookies)
     app.router.add_get('/live/gopro/segment.ts', segment)
     app.router.add_get('/live/gopro/external', external_redirect)
+    app.router.add_get('/live/gopro/slow.ts', slow)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, '127.0.0.1', 0)
@@ -362,3 +384,116 @@ async def test_dashboard_references_live_preview_and_local_hls_js() -> None:
             license_text = await response.text()
         assert 'Apache' in license_text
         assert '1.7.5' in license_text
+
+
+class FakeHlsContent:
+    async def iter_chunked(self, size: int) -> AsyncIterator[bytes]:
+        yield b'segment-chunk'
+
+
+class FakeHlsUpstream:
+    def __init__(self, on_exit: Any) -> None:
+        self.status = 200
+        self.headers = CIMultiDict({'Content-Type': 'video/mp2t'})
+        self.content = FakeHlsContent()
+        self.on_exit = on_exit
+
+    async def __aenter__(self) -> FakeHlsUpstream:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> bool:
+        self.on_exit()
+        return False
+
+
+class FakeHlsSession:
+    def __init__(self, response: FakeHlsUpstream) -> None:
+        self.response = response
+
+    async def request(self, *args: Any, **kwargs: Any) -> FakeHlsUpstream:
+        return self.response
+
+
+class FailingStreamResponse:
+    stage = 'prepare'
+
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+        self.headers = CIMultiDict()
+
+    async def prepare(self, request: Any) -> None:
+        if self.stage == 'prepare':
+            raise ClientConnectionResetError('Cannot write to closing transport')
+
+    async def write(self, chunk: bytes) -> None:
+        if self.stage == 'write':
+            raise ClientConnectionResetError('Cannot write to closing transport')
+
+    async def write_eof(self) -> None:
+        if self.stage == 'write_eof':
+            raise ClientConnectionResetError('Cannot write to closing transport')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stage', ['prepare', 'write', 'write_eof'])
+async def test_hls_proxy_handles_client_abort_at_each_write_stage(
+    stage: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    proxy = HlsProxy('http://upstream.test')
+    request = make_mocked_request('GET', '/hls/live/gopro/segment.ts')
+    closed = {'value': False}
+
+    def mark_closed() -> None:
+        closed['value'] = True
+
+    upstream = FakeHlsUpstream(mark_closed)
+    monkeypatch.setattr(proxy, '_get_session', lambda: FakeHlsSession(upstream))
+    FailingStreamResponse.stage = stage
+    monkeypatch.setattr(web, 'StreamResponse', FailingStreamResponse)
+    try:
+        with caplog.at_level(logging.DEBUG, logger='gopro_live.web.hls'):
+            result = await proxy.handle(request, 'live/gopro/segment.ts')
+    finally:
+        await proxy.close()
+    assert isinstance(result, FailingStreamResponse)
+    assert closed['value'] is True
+    hls_records = [record for record in caplog.records if record.name == 'gopro_live.web.hls']
+    assert hls_records
+    assert all(record.levelno == logging.DEBUG for record in hls_records)
+
+
+@pytest.mark.asyncio
+async def test_hls_proxy_aborted_socket_closes_upstream_without_error_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.ERROR)
+    async with upstream_server() as (upstream_url, upstream):
+        async with running_server(hls_upstream=upstream_url) as (_, base, session):
+            port = int(base.rsplit(':', 1)[1])
+            reader, writer = await asyncio.open_connection('127.0.0.1', port)
+            writer.write(
+                b'GET /hls/live/gopro/slow.ts HTTP/1.1\r\n'
+                b'Host: 127.0.0.1\r\n'
+                b'Connection: close\r\n\r\n',
+            )
+            await writer.drain()
+            head = await asyncio.wait_for(reader.read(4096), timeout=5)
+            assert head.startswith(b'HTTP/1.1 200')
+            sock = writer.get_extra_info('socket')
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                except OSError:
+                    pass
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+            await asyncio.wait_for(upstream.slow_closed.wait(), timeout=10)
+            async with session.get(f'{base}/api/health') as response:
+                assert response.status == 200
+    errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert not errors, [(record.name, record.getMessage()) for record in errors]

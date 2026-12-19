@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import os
 from pathlib import Path
+from typing import cast
 
 from .camera import GoProCamera
 from .console import Console
@@ -23,7 +24,7 @@ from .protocol import (
     LivestreamState,
     StatusId,
 )
-from .session import connect_camera
+from .session import CameraSupervisor, connect_camera
 from .settings import CATALOG
 from .stream import StreamController, StreamOptions
 from .web import CameraWebService, MediaMtxMonitor, RemoteControl, WebServer
@@ -144,7 +145,7 @@ def _log_server_urls(host: str, port: int, iface: str | None, console: Console, 
         console.ok(f'{label}: http://{host}:{port}')
 
 
-async def _keep_alive_loop(cam: GoProCamera, console: Console) -> None:
+async def _keep_alive_loop(cam: GoProCamera | CameraSupervisor, console: Console) -> None:
     while True:
         await asyncio.sleep(3)
         try:
@@ -153,7 +154,7 @@ async def _keep_alive_loop(cam: GoProCamera, console: Console) -> None:
             console.warn(f'keep-alive failed: {_exc_text(exc)}')
 
 
-async def _graceful_stop(cam: GoProCamera, stream: StreamController, console: Console) -> None:
+async def _graceful_stop(cam: GoProCamera | CameraSupervisor, stream: StreamController, console: Console) -> None:
     try:
         snapshot = await cam.status_snapshot()
     except Exception as exc:
@@ -181,9 +182,14 @@ async def _serve_local(
     hls_upstream: str | None = None,
     monitor_url: str | None = None,
 ) -> None:
-    async with connect_camera(args.name, args.timeout, args.verbose, console) as cam:
+    async with CameraSupervisor(
+        lambda: connect_camera(args.name, args.timeout, args.verbose, console),
+        console,
+    ) as cam:
         stream = StreamController(cam, _make_host(args), console)
-        service = CameraWebService(cam, stream, console=console)
+        # CameraSupervisor delegates the full camera interface, but CameraWebService
+        # is annotated with the concrete GoProCamera type.
+        service = CameraWebService(cast(GoProCamera, cam), stream, console=console)
         monitor = MediaMtxMonitor(monitor_url) if monitor_url else None
         server = WebServer(
             service,

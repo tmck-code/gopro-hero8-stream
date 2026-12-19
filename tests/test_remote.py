@@ -7,7 +7,7 @@ from typing import Any
 import aiohttp
 import pytest
 
-from gopro_live.errors import GoProError
+from gopro_live.errors import CameraUnavailable, GoProError
 from gopro_live.web import RemoteControl, WebServer
 
 
@@ -330,4 +330,29 @@ async def test_remote_without_token_against_authenticated_server() -> None:
     finally:
         await remote.close()
         await wrong.close()
+        await upstream.stop()
+
+
+@pytest.mark.asyncio
+async def test_remote_maps_upstream_503_to_camera_unavailable() -> None:
+    upstream_control = FakeControl()
+    upstream_control.errors['status'] = CameraUnavailable('camera disconnected; reconnecting…')
+    upstream = await start_server(upstream_control)
+    remote = RemoteControl(base_url(upstream))
+    downstream = await start_server(remote)
+    try:
+        with pytest.raises(CameraUnavailable, match='^camera disconnected; reconnecting…$'):
+            await remote.status()
+        async with (
+            aiohttp.ClientSession() as session,
+            session.get(f'{base_url(downstream)}/api/status') as response,
+        ):
+            assert response.status == 503
+            assert await response.json() == {'error': 'camera disconnected; reconnecting…'}
+        upstream_control.errors['status'] = GoProError('camera rejected request')
+        with pytest.raises(GoProError) as excinfo:
+            await remote.status()
+        assert not isinstance(excinfo.value, CameraUnavailable)
+    finally:
+        await downstream.stop()
         await upstream.stop()
