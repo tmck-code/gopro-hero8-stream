@@ -58,6 +58,31 @@ class DummyControl:
     async def capabilities(self, keys: list[str] | None = None) -> dict[str, Any]:
         return {}
 
+    async def adapters(self) -> dict[str, Any]:
+        return {'selected': None, 'adapters': []}
+
+    async def set_adapter(self, adapter: str | None) -> dict[str, Any]:
+        return {'selected': None, 'adapters': []}
+
+    async def pairing(self) -> dict[str, Any]:
+        return {
+            'status': 'idle',
+            'running': False,
+            'connected': False,
+            'ever_connected': False,
+            'error': None,
+            'started_at': None,
+            'finished_at': None,
+            'elapsed_ms': 0,
+            'events': [],
+        }
+
+    async def start_pairing(self) -> dict[str, Any]:
+        return await self.pairing()
+
+    async def cancel_pairing(self) -> dict[str, Any]:
+        return await self.pairing()
+
 
 class Upstream:
     def __init__(self) -> None:
@@ -368,7 +393,8 @@ async def test_dashboard_references_live_preview_and_local_hls_js() -> None:
         assert 'id="stream-video"' in html
         assert 'id="preview-overlay"' in html
         assert 'id="preview-message"' in html
-        assert '<video id="stream-video" muted playsinline controls autoplay>' in html
+        assert '<video id="stream-video" muted playsinline autoplay>' in html
+        assert 'controls autoplay' not in html
         assert '/static/hls.min.js' in html
         assert html.index('/static/hls.min.js') < html.index('/static/app.js')
         assert 'http://' not in html

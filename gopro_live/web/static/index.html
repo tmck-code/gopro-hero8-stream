@@ -141,16 +141,22 @@
       <circle cx="12" cy="12" r="1.5"></circle>
       <path d="M12 2v4M12 18v4M2 12h4M18 12h4"></path>
     </symbol>
+    <symbol id="i-fullscreen" viewBox="0 0 24 24">
+      <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path>
+    </symbol>
+    <symbol id="i-pip" viewBox="0 0 24 24">
+      <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+      <rect x="12" y="11" width="6" height="4" rx="1" fill="currentColor" stroke="none"></rect>
+    </symbol>
   </svg>
 
   <div class="app" id="app">
     <header class="stage-topbar">
       <div class="stage-topbar-left">
         <div class="stage-chip brand-chip">
-          <img class="brand-avatar" src="/static/avatar.svg" alt="" width="34" height="34">
+          <img class="brand-avatar" src="/static/avatar.svg" alt="" width="44" height="44">
           <div class="brand-text">
             <h1>GoPro Live</h1>
-            <span class="brand-sub">Camera control</span>
           </div>
         </div>
         <button id="progress-open-button" class="stage-chip progress-chip" type="button" aria-label="Show stream start progress" title="Show stream start progress" hidden>
@@ -158,13 +164,22 @@
           <span id="progress-chip-text">Starting 0:00</span>
         </button>
       </div>
+      <div id="stage-status" class="stage-topbar-status" role="group" aria-label="Camera status">
+        <span id="connection-pill" class="hud-chip pill pill-muted" title="Host connection">Connecting…</span>
+        <span class="hud-chip pill" title="Camera battery">
+          <svg class="icon" aria-hidden="true"><use href="#i-battery"></use></svg>
+          <strong id="battery-value">—</strong>
+        </span>
+        <span class="hud-chip pill" title="Camera mode">
+          <svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>
+          <strong id="mode-value">—</strong>
+        </span>
+        <span id="preview-badge" class="hud-chip pill preview-badge pill-muted" title="Stream status">Offline</span>
+      </div>
       <div class="stage-topbar-right">
-        <div class="theme-switch stage-chip" role="group" aria-label="Color theme">
-          <button type="button" class="icon-btn theme-btn" data-theme-option="light" aria-label="Light theme" title="Light theme" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-sun"></use></svg></button>
-          <button type="button" class="icon-btn theme-btn" data-theme-option="dark" aria-label="Dark theme" title="Dark theme" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg></button>
-          <button type="button" class="icon-btn theme-btn" data-theme-option="system" aria-label="System theme" title="System theme" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg></button>
+        <div class="theme-switch stage-chip">
+          <button id="theme-cycle-button" type="button" class="icon-btn theme-btn" data-theme-cycle aria-label="Color theme: System; switch to Light" title="Color theme: System; switch to Light"><svg class="icon" aria-hidden="true"><use id="theme-cycle-use" href="#i-monitor"></use></svg></button>
         </div>
-        <button id="refresh-button" class="icon-btn stage-icon" type="button" aria-label="Refresh camera status and settings" title="Refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg></button>
         <button id="settings-toggle-button" class="stage-chip action-btn" type="button" aria-label="Camera settings" title="Camera settings" aria-expanded="false" aria-controls="settings-drawer">
           <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>
           <span class="action-label">Settings</span>
@@ -175,50 +190,28 @@
     <main class="player-stage">
       <div id="monitor-shell" class="monitor-shell">
         <div class="monitor-viewport">
-          <video id="stream-video" muted playsinline controls autoplay></video>
+          <video id="stream-video" muted playsinline autoplay></video>
           <div class="viewfinder" aria-hidden="true">
             <span></span><span></span><span></span><span></span>
           </div>
-          <div class="monitor-hud">
-            <div class="hud-cluster">
-              <span id="livestream-pill" class="hud-chip pill">
-                <svg class="icon" aria-hidden="true"><use href="#i-signal"></use></svg>
-                <strong id="livestream-value">—</strong>
-              </span>
-              <span id="connection-pill" class="hud-chip pill pill-muted">Connecting…</span>
-            </div>
-            <div class="hud-cluster">
-              <span class="hud-chip pill">
-                <svg class="icon" aria-hidden="true"><use href="#i-battery"></use></svg>
-                <strong id="battery-value">—</strong>
-              </span>
-              <span class="hud-chip pill">
-                <svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>
-                <strong id="mode-value">—</strong>
-              </span>
-              <span id="preview-badge" class="hud-chip pill preview-badge pill-muted">Offline</span>
-            </div>
-          </div>
           <div id="preview-overlay" class="preview-overlay">
-            <button id="preview-play-button" class="preview-play-button" type="button" aria-label="Start stream" title="Start stream">
-              <svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>
-              <span id="preview-play-label" class="sr-only">Start stream</span>
-            </button>
             <span id="preview-message">Stream is off</span>
             <a id="preview-link" class="preview-link" href="/hls/live/gopro/index.m3u8" target="_blank" rel="noopener" hidden>Open HLS stream <svg class="icon icon-sm" aria-hidden="true"><use href="#i-external"></use></svg></a>
           </div>
 
           <div class="dock stage-dock" role="toolbar" aria-label="Stream controls">
-            <button id="start-button" class="icon-btn dock-btn dock-primary" type="submit" form="start-form" aria-label="Start stream" title="Start stream"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></button>
+            <button id="start-button" class="icon-btn dock-btn dock-primary" type="button" aria-label="Start stream" title="Start stream"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></button>
             <button id="stop-button" class="icon-btn dock-btn" type="button" aria-label="Stop stream" title="Stop stream"><svg class="icon" aria-hidden="true"><use href="#i-stop"></use></svg></button>
             <button id="release-button" class="icon-btn dock-btn" type="button" aria-label="Release Wi-Fi network" title="Release Wi-Fi"><svg class="icon" aria-hidden="true"><use href="#i-wifi-off"></use></svg></button>
             <button id="sleep-button" class="icon-btn dock-btn" type="button" aria-label="Sleep camera" title="Sleep camera"><svg class="icon" aria-hidden="true"><use href="#i-sleep"></use></svg></button>
             <button id="audio-toggle-button" class="icon-btn dock-btn" type="button" aria-label="Unmute preview audio" title="Unmute preview audio" aria-pressed="false"><svg class="icon" aria-hidden="true"><use id="audio-toggle-use" href="#i-volume-x"></use></svg></button>
-            <span class="dock-divider" aria-hidden="true"></span>
-            <button id="stream-options-button" class="icon-btn dock-btn" type="button" aria-label="Stream options" title="Stream options" aria-expanded="false" aria-controls="start-form"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg></button>
+            <button id="audio-panel-button" class="icon-btn dock-btn" type="button" aria-label="Audio controls" title="Audio controls" aria-expanded="false" aria-controls="audio-panel"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"></use></svg></button>
+            <button id="stats-panel-button" class="icon-btn dock-btn" type="button" aria-label="Stream stats" title="Stream stats" aria-expanded="false" aria-controls="stats-panel"><svg class="icon" aria-hidden="true"><use href="#i-gauge"></use></svg></button>
+            <button id="pip-button" class="icon-btn dock-btn" type="button" aria-label="Picture-in-picture" title="Picture-in-picture" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-pip"></use></svg></button>
+            <button id="fullscreen-button" class="icon-btn dock-btn" type="button" aria-label="Enter fullscreen" title="Enter fullscreen" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-fullscreen"></use></svg></button>
           </div>
 
-          <div class="stage-tray">
+          <div id="audio-popover" class="dock-popover" hidden>
             <section id="audio-panel" class="audio-panel" data-state="idle" data-expanded="false" aria-label="Audio monitoring">
               <div class="audio-summary">
                 <span class="audio-title"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"></use></svg><span>Audio</span></span>
@@ -279,7 +272,9 @@
                 </div>
               </div>
             </section>
+            </div>
 
+            <div id="stats-popover" class="dock-popover" hidden>
             <section id="stats-panel" class="stats-panel" data-expanded="false" aria-label="Stream stats">
               <div class="stats-summary">
                 <span class="stats-title"><svg class="icon" aria-hidden="true"><use href="#i-gauge"></use></svg><span>Stats</span></span>
@@ -298,75 +293,57 @@
                 <span id="metric-source-item" class="telemetry-item" title="MediaMTX publisher source"><svg class="icon" aria-hidden="true"><use href="#i-signal"></use></svg><span class="telemetry-label">Source</span><strong id="metric-source" class="telemetry-value">N/A</strong></span>
               </div>
             </section>
+            </div>
 
+            <div class="stage-tray">
             <div id="resolved-url-strip" class="url-strip" hidden>
               <svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg>
               <span id="resolved-url" class="url-value"></span>
               <button id="copy-url-button" class="icon-btn icon-btn-sm" type="button" aria-label="Copy stream URL" title="Copy stream URL"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg></button>
             </div>
+            </div>
           </div>
 
-          <form id="start-form" class="stream-options-panel" hidden>
-            <div class="panel-head">
-              <h2>Stream options</h2>
-              <button id="stream-options-close" class="icon-btn icon-btn-sm" type="button" aria-label="Close stream options" title="Close stream options"><svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg></button>
-            </div>
-            <div class="stream-form-grid">
-              <div class="field">
-                <label for="stream-resolution">Resolution</label>
-                <div class="select-shell">
-                  <select id="stream-resolution" name="resolution">
-                    <option value="480">480p</option>
-                    <option value="720" selected>720p</option>
-                    <option value="1080">1080p</option>
-                  </select>
-                  <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
-                </div>
-              </div>
-              <div class="field">
-                <label for="stream-lens">Lens</label>
-                <div class="select-shell">
-                  <select id="stream-lens" name="lens">
-                    <option value="" selected>Auto</option>
-                    <option value="wide">Wide</option>
-                    <option value="superview">SuperView</option>
-                    <option value="linear">Linear</option>
-                  </select>
-                  <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
-                </div>
-              </div>
-              <div class="field">
-                <label for="stream-ssid">Wi-Fi network</label>
-                <input id="stream-ssid" name="ssid" type="text" placeholder="Auto (provisioned)" autocomplete="off">
-              </div>
-              <div class="field">
-                <label for="stream-url">RTMP URL</label>
-                <input id="stream-url" name="url" type="text" placeholder="Auto (this computer)" autocomplete="off">
-              </div>
-              <div class="field field-check">
-                <label class="check-chip" for="stream-encode">
-                  <input id="stream-encode" name="encode" type="checkbox">
-                  <span>Record to SD card</span>
-                </label>
-              </div>
-              <div class="bitrate-row">
-                <div class="field">
-                  <label for="stream-min-bitrate">Min kbps</label>
-                  <input id="stream-min-bitrate" name="min-bitrate" type="number" min="0" step="100" value="1000">
-                </div>
-                <div class="field">
-                  <label for="stream-max-bitrate">Max kbps</label>
-                  <input id="stream-max-bitrate" name="max-bitrate" type="number" min="0" step="100" value="4000">
-                </div>
-                <div class="field">
-                  <label for="stream-start-bitrate">Start kbps</label>
-                  <input id="stream-start-bitrate" name="start-bitrate" type="number" min="0" step="100" value="2000">
-                </div>
-              </div>
-            </div>
-          </form>
         </div>
       </div>
+
+      <section id="pair-screen" class="pair-screen" hidden aria-labelledby="pair-title">
+        <div class="pair-card">
+          <div class="pair-head">
+            <span class="pair-icon" aria-hidden="true"><svg class="icon"><use href="#i-camera"></use></svg></span>
+            <div class="pair-heading">
+              <h2 id="pair-title" class="pair-title">Connect a GoPro</h2>
+              <p class="pair-intro">No GoPro has been paired with this host bridge yet. Put the camera in pairing mode, then start pairing below.</p>
+            </div>
+          </div>
+          <ol class="pair-steps">
+            <li>Turn the camera on and wake the screen.</li>
+            <li>On the camera open <strong>Connections</strong> → <strong>Connect Device</strong> and choose pairing mode (confirm on the camera if prompted).</li>
+            <li>Make sure the GoPro app on your phone is not connected to the camera.</li>
+          </ol>
+          <div class="field pair-adapter-field">
+            <label for="pair-adapter-select">Bluetooth adapter</label>
+            <div class="select-shell">
+              <select id="pair-adapter-select">
+                <option value="">Automatic (system default)</option>
+              </select>
+              <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+            </div>
+            <p id="pair-adapter-note" class="adapter-note">Applies to the host bridge (Linux/BlueZ). Changing it reconnects the camera. macOS always uses the system default adapter.</p>
+          </div>
+          <div class="pair-status-row">
+            <span class="pair-status-spinner" aria-hidden="true"><svg class="icon"><use href="#i-refresh"></use></svg></span>
+            <p id="pair-status" class="pair-status" role="status" aria-live="polite">Ready to pair. Put the camera in pairing mode, then choose Pair camera.</p>
+          </div>
+          <div id="pair-log" class="pair-log" aria-label="Pairing progress">
+            <p id="pair-hint" class="pair-hint">Pairing progress will appear here.</p>
+          </div>
+          <div class="pair-actions">
+            <button id="pair-button" class="btn btn-primary pair-button" type="button" aria-label="Pair camera" title="Pair camera">Pair camera</button>
+            <button id="pair-cancel-button" class="btn pair-cancel-button" type="button" aria-label="Cancel pairing" title="Cancel pairing" hidden>Cancel</button>
+          </div>
+        </div>
+      </section>
     </main>
 
     <section id="stream-progress" class="progress-panel" role="region" aria-label="Stream start progress" hidden>
@@ -411,9 +388,86 @@
         <input id="settings-search" type="search" placeholder="Filter settings" autocomplete="off">
       </label>
       <p id="missing-note" class="missing-note" hidden></p>
-      <section id="settings-root" class="settings-root" aria-live="polite">
-        <p class="loading-note">Loading camera settings…</p>
-      </section>
+      <div class="settings-body">
+        <section class="host-bridge" aria-labelledby="host-bridge-title">
+          <h3 id="host-bridge-title" class="host-bridge-title">Host bridge</h3>
+          <div class="field">
+            <label for="adapter-select">Bluetooth adapter</label>
+            <div class="select-shell">
+              <select id="adapter-select">
+                <option value="">Automatic (system default)</option>
+              </select>
+              <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+            </div>
+          </div>
+          <p id="adapter-note" class="adapter-note">Applies to the host bridge (Linux/BlueZ). Changing it reconnects the camera. macOS always uses the system default adapter.</p>
+        </section>
+        <form id="start-form" class="livestream-settings-section" aria-labelledby="livestream-settings-title">
+          <h3 id="livestream-settings-title" class="livestream-settings-title">Livestream</h3>
+          <div class="stream-form-grid">
+            <div class="field">
+              <label for="stream-resolution">Resolution</label>
+              <div class="select-shell">
+                <select id="stream-resolution" name="resolution">
+                  <option value="480">480p</option>
+                  <option value="720" selected>720p</option>
+                  <option value="1080">1080p</option>
+                </select>
+                <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+              </div>
+            </div>
+            <div class="field">
+              <label for="stream-lens">Lens</label>
+              <div class="select-shell">
+                <select id="stream-lens" name="lens">
+                  <option value="" selected>Auto</option>
+                  <option value="wide">Wide</option>
+                  <option value="superview">SuperView</option>
+                  <option value="linear">Linear</option>
+                </select>
+                <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+              </div>
+            </div>
+            <div class="field">
+              <label for="stream-ssid">Wi-Fi network</label>
+              <input id="stream-ssid" name="ssid" type="text" placeholder="Auto (provisioned)" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="stream-url">RTMP URL</label>
+              <input id="stream-url" name="url" type="text" placeholder="Auto (this computer)" autocomplete="off">
+            </div>
+            <div class="field field-check">
+              <label class="check-chip" for="stream-encode">
+                <input id="stream-encode" name="encode" type="checkbox">
+                <span>Record to SD card</span>
+              </label>
+            </div>
+            <div class="bitrate-row">
+              <div class="field">
+                <label for="stream-min-bitrate">Min kbps</label>
+                <input id="stream-min-bitrate" name="min-bitrate" type="number" min="0" step="100" value="1000">
+              </div>
+              <div class="field">
+                <label for="stream-max-bitrate">Max kbps</label>
+                <input id="stream-max-bitrate" name="max-bitrate" type="number" min="0" step="100" value="4000">
+              </div>
+              <div class="field">
+                <label for="stream-start-bitrate">Start kbps</label>
+                <input id="stream-start-bitrate" name="start-bitrate" type="number" min="0" step="100" value="2000">
+              </div>
+            </div>
+          </div>
+          <div class="livestream-section">
+            <h4 class="livestream-section-title">Camera livestream settings</h4>
+            <div id="livestream-camera-settings" class="settings-grid livestream-settings-grid" aria-live="polite">
+              <p class="loading-note">Loading camera livestream settings…</p>
+            </div>
+          </div>
+        </form>
+        <section id="settings-root" class="settings-root" aria-live="polite">
+          <p class="loading-note">Loading camera settings…</p>
+        </section>
+      </div>
     </aside>
   </div>
 

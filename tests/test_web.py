@@ -9,6 +9,7 @@ from typing import Any
 import aiohttp
 import pytest
 
+from gopro_live.adapters import AdapterController, AdapterInfo
 from gopro_live.errors import CameraUnavailable, GoProError
 from gopro_live.settings import CATALOG, SettingCatalog
 from gopro_live.stream import StreamOptions
@@ -328,6 +329,145 @@ async def test_service_serializes_operations() -> None:
     assert camera.max_active == 1
 
 
+@pytest.mark.asyncio
+async def test_service_adapters_snapshot_and_selection() -> None:
+    adapters = [
+        AdapterInfo(name='hci0', address='00:1A:7D:DA:71:13', alias='hci0', powered=True),
+        AdapterInfo(name='hci1', address='00:1A:7D:DA:71:14', alias='hci1', powered=False),
+    ]
+    adapter_payload = [
+        {'name': 'hci0', 'address': '00:1A:7D:DA:71:13', 'alias': 'hci0', 'powered': True},
+        {'name': 'hci1', 'address': '00:1A:7D:DA:71:14', 'alias': 'hci1', 'powered': False},
+    ]
+    changes: list[None] = []
+
+    async def lister() -> list[AdapterInfo]:
+        return list(adapters)
+
+    async def on_change() -> None:
+        changes.append(None)
+
+    controller = AdapterController('hci0', lister=lister, on_change=on_change)
+    camera = FakeCamera()
+    service = CameraWebService(camera, FakeStream(camera), adapters=controller)  # type: ignore[arg-type]
+    assert await service.adapters() == {'selected': 'hci0', 'adapters': adapter_payload}
+    assert changes == []
+    assert await service.set_adapter('hci1') == {'selected': 'hci1', 'adapters': adapter_payload}
+    assert changes == [None]
+    assert await service.set_adapter('hci1') == {'selected': 'hci1', 'adapters': adapter_payload}
+    assert changes == [None]
+    assert await service.set_adapter(None) == {'selected': None, 'adapters': adapter_payload}
+    assert changes == [None, None]
+    with pytest.raises(ValueError, match='^unknown Bluetooth adapter: hci9$'):
+        await service.set_adapter('hci9')
+    assert changes == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_service_adapters_do_not_wait_for_camera_lock() -> None:
+    async def lister() -> list[AdapterInfo]:
+        return [AdapterInfo(name='hci0')]
+
+    controller = AdapterController(lister=lister)
+    camera = FakeCamera()
+    service = CameraWebService(camera, FakeStream(camera), adapters=controller)  # type: ignore[arg-type]
+    expected = {'name': 'hci0', 'address': None, 'alias': None, 'powered': None}
+    async with service._lock:
+        assert await asyncio.wait_for(service.adapters(), timeout=1.0) == {
+            'selected': None,
+            'adapters': [expected],
+        }
+        assert await asyncio.wait_for(service.set_adapter('hci0'), timeout=1.0) == {
+            'selected': 'hci0',
+            'adapters': [expected],
+        }
+
+
+@pytest.mark.asyncio
+async def test_service_default_adapter_controller() -> None:
+    camera = FakeCamera()
+    service = CameraWebService(camera, FakeStream(camera))  # type: ignore[arg-type]
+    snapshot = await asyncio.wait_for(service.adapters(), timeout=5.0)
+    assert snapshot['selected'] is None
+    assert isinstance(snapshot['adapters'], list)
+    for adapter in snapshot['adapters']:
+        assert set(adapter) == {'name', 'address', 'alias', 'powered'}
+    selected = await asyncio.wait_for(service.set_adapter(None), timeout=5.0)
+    assert selected['selected'] is None
+    assert isinstance(selected['adapters'], list)
+
+
+def pairing_snapshot(**overrides: Any) -> dict[str, Any]:
+    snapshot: dict[str, Any] = {
+        'status': 'idle',
+        'running': False,
+        'connected': False,
+        'ever_connected': False,
+        'error': None,
+        'started_at': None,
+        'finished_at': None,
+        'elapsed_ms': 0,
+        'events': [],
+    }
+    snapshot.update(overrides)
+    return snapshot
+
+
+class FakePairingController:
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.snapshot_result: dict[str, Any] = pairing_snapshot()
+        self.start_result: dict[str, Any] = pairing_snapshot(status='pairing', running=True)
+        self.cancel_result: dict[str, Any] = pairing_snapshot(error='Pairing cancelled')
+
+    def snapshot(self) -> dict[str, Any]:
+        self.calls.append(('snapshot',))
+        return self.snapshot_result
+
+    def start(self) -> dict[str, Any]:
+        self.calls.append(('start',))
+        return self.start_result
+
+    async def cancel(self) -> dict[str, Any]:
+        self.calls.append(('cancel',))
+        return self.cancel_result
+
+
+@pytest.mark.asyncio
+async def test_service_pairing_delegates_to_controller() -> None:
+    pairing = FakePairingController()
+    camera = FakeCamera()
+    service = CameraWebService(camera, FakeStream(camera), pairing=pairing)  # type: ignore[arg-type]
+    assert await service.pairing() == pairing.snapshot_result
+    assert await service.start_pairing() == pairing.start_result
+    assert await service.cancel_pairing() == pairing.cancel_result
+    assert pairing.calls == [('snapshot',), ('start',), ('cancel',)]
+
+
+@pytest.mark.asyncio
+async def test_service_pairing_does_not_wait_for_camera_lock() -> None:
+    pairing = FakePairingController()
+    camera = FakeCamera()
+    service = CameraWebService(camera, FakeStream(camera), pairing=pairing)  # type: ignore[arg-type]
+    async with service._lock:
+        assert await asyncio.wait_for(service.pairing(), timeout=1.0) == pairing.snapshot_result
+        assert await asyncio.wait_for(service.start_pairing(), timeout=1.0) == pairing.start_result
+        assert await asyncio.wait_for(service.cancel_pairing(), timeout=1.0) == pairing.cancel_result
+
+
+@pytest.mark.asyncio
+async def test_service_unconfigured_pairing_returns_idle_snapshot_and_errors() -> None:
+    service, _, _ = make_service()
+    first = await service.pairing()
+    assert first == pairing_snapshot()
+    first['events'].append({'seq': 1})
+    assert await service.pairing() == pairing_snapshot()
+    with pytest.raises(GoProError, match='^pairing is not configured$'):
+        await service.start_pairing()
+    with pytest.raises(GoProError, match='^pairing is not configured$'):
+        await service.cancel_pairing()
+
+
 class FakeControl:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
@@ -339,6 +479,11 @@ class FakeControl:
         self.start_result: dict[str, Any] = {'url': 'rtmp://local/live', 'camera': {'battery': 70}}
         self.stop_result: dict[str, Any] = {'camera': {'battery': 70}}
         self.capabilities_result: dict[str, Any] = {'protune': []}
+        self.adapters_result: dict[str, Any] = {'selected': None, 'adapters': []}
+        self.set_adapter_result: dict[str, Any] = {'selected': 'hci1', 'adapters': []}
+        self.pairing_result: dict[str, Any] = pairing_snapshot()
+        self.start_pairing_result: dict[str, Any] = pairing_snapshot(status='pairing', running=True)
+        self.cancel_pairing_result: dict[str, Any] = pairing_snapshot()
         self.progress_result: dict[str, Any] = {
             'running': False,
             'ok': None,
@@ -401,6 +546,31 @@ class FakeControl:
     async def capabilities(self, keys: list[str] | None = None) -> dict[str, Any]:
         self.calls.append(('capabilities', keys))
         return self.capabilities_result
+
+    async def adapters(self) -> dict[str, Any]:
+        self.calls.append(('adapters',))
+        self._check('adapters')
+        return self.adapters_result
+
+    async def set_adapter(self, adapter: str | None) -> dict[str, Any]:
+        self.calls.append(('set_adapter', adapter))
+        self._check('set_adapter')
+        return self.set_adapter_result
+
+    async def pairing(self) -> dict[str, Any]:
+        self.calls.append(('pairing',))
+        self._check('pairing')
+        return self.pairing_result
+
+    async def start_pairing(self) -> dict[str, Any]:
+        self.calls.append(('start_pairing',))
+        self._check('start_pairing')
+        return self.start_pairing_result
+
+    async def cancel_pairing(self) -> dict[str, Any]:
+        self.calls.append(('cancel_pairing',))
+        self._check('cancel_pairing')
+        return self.cancel_pairing_result
 
 
 @asynccontextmanager
@@ -722,6 +892,208 @@ async def test_serve_ui_false_with_auth_still_protects_api() -> None:
 
 
 @pytest.mark.asyncio
+async def test_adapter_routes() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/api/adapters') as response:
+            assert response.status == 200
+            assert await response.json() == control.adapters_result
+        async with session.post(f'{base}/api/adapter', json={'adapter': 'hci1'}) as response:
+            assert response.status == 200
+            assert await response.json() == control.set_adapter_result
+        async with session.post(f'{base}/api/adapter', json={'adapter': None}) as response:
+            assert response.status == 200
+            assert await response.json() == control.set_adapter_result
+        async with session.post(f'{base}/api/adapter', json={}) as response:
+            assert response.status == 200
+            assert await response.json() == control.set_adapter_result
+        async with session.post(f'{base}/api/adapter') as response:
+            assert response.status == 200
+            assert await response.json() == control.set_adapter_result
+    assert control.calls == [
+        ('adapters',),
+        ('set_adapter', 'hci1'),
+        ('set_adapter', None),
+        ('set_adapter', None),
+        ('set_adapter', None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_adapter_route_rejects_non_string() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        for payload in (
+            {'adapter': 1},
+            {'adapter': ['hci0']},
+            {'adapter': {'name': 'hci0'}},
+            {'adapter': True},
+        ):
+            async with session.post(f'{base}/api/adapter', json=payload) as response:
+                assert response.status == 400
+                assert await response.json() == {'error': 'adapter must be a string or null'}
+        async with session.post(
+            f'{base}/api/adapter',
+            data='{broken',
+            headers={'Content-Type': 'application/json'},
+        ) as response:
+            assert response.status == 400
+            assert 'error' in await response.json()
+    assert control.calls == []
+
+
+@pytest.mark.asyncio
+async def test_adapter_route_unknown_adapter_returns_400() -> None:
+    control = FakeControl()
+    control.errors['set_adapter'] = ValueError('unknown Bluetooth adapter: hci9')
+    async with running_server(control) as (_, base, session):
+        async with session.post(f'{base}/api/adapter', json={'adapter': 'hci9'}) as response:
+            assert response.status == 400
+            assert await response.json() == {'error': 'unknown Bluetooth adapter: hci9'}
+    assert control.calls == [('set_adapter', 'hci9')]
+
+
+@pytest.mark.asyncio
+async def test_adapter_routes_require_auth() -> None:
+    control = FakeControl()
+    async with running_server(control, auth_token='token') as (_, base, session):
+        async with session.get(f'{base}/api/adapters') as response:
+            assert response.status == 401
+            assert await response.json() == {'error': 'unauthorized'}
+        async with session.post(f'{base}/api/adapter', json={'adapter': 'hci0'}) as response:
+            assert response.status == 401
+            assert await response.json() == {'error': 'unauthorized'}
+        good = {'Authorization': 'Bearer token'}
+        async with session.get(f'{base}/api/adapters', headers=good) as response:
+            assert response.status == 200
+            assert await response.json() == control.adapters_result
+        async with session.post(f'{base}/api/adapter', json={'adapter': 'hci0'}, headers=good) as response:
+            assert response.status == 200
+            assert await response.json() == control.set_adapter_result
+    assert control.calls == [('adapters',), ('set_adapter', 'hci0')]
+
+
+@pytest.mark.asyncio
+async def test_pairing_routes() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/api/pairing') as response:
+            assert response.status == 200
+            assert await response.json() == control.pairing_result
+        for path, result in (
+            ('/api/pairing/start', control.start_pairing_result),
+            ('/api/pairing/cancel', control.cancel_pairing_result),
+        ):
+            async with session.post(f'{base}{path}', json={}) as response:
+                assert response.status == 200
+                assert await response.json() == result
+            async with session.post(f'{base}{path}') as response:
+                assert response.status == 200
+                assert await response.json() == result
+    assert control.calls == [
+        ('pairing',),
+        ('start_pairing',),
+        ('start_pairing',),
+        ('cancel_pairing',),
+        ('cancel_pairing',),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_pairing_post_routes_reject_invalid_json() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        for path in ('/api/pairing/start', '/api/pairing/cancel'):
+            async with session.post(
+                f'{base}{path}',
+                data='{broken',
+                headers={'Content-Type': 'application/json'},
+            ) as response:
+                assert response.status == 400
+                assert await response.json() == {'error': 'invalid JSON body'}
+    assert control.calls == []
+
+
+@pytest.mark.asyncio
+async def test_pairing_route_unconfigured_returns_400() -> None:
+    control = FakeControl()
+    control.errors['start_pairing'] = GoProError('pairing is not configured')
+    async with running_server(control) as (_, base, session):
+        async with session.post(f'{base}/api/pairing/start', json={}) as response:
+            assert response.status == 400
+            assert await response.json() == {'error': 'pairing is not configured'}
+    assert control.calls == [('start_pairing',)]
+
+
+@pytest.mark.asyncio
+async def test_pairing_routes_require_auth() -> None:
+    control = FakeControl()
+    async with running_server(control, auth_token='token') as (_, base, session):
+        async with session.get(f'{base}/api/pairing') as response:
+            assert response.status == 401
+            assert await response.json() == {'error': 'unauthorized'}
+        for path in ('/api/pairing/start', '/api/pairing/cancel'):
+            async with session.post(f'{base}{path}', json={}) as response:
+                assert response.status == 401
+                assert await response.json() == {'error': 'unauthorized'}
+        good = {'Authorization': 'Bearer token'}
+        async with session.get(f'{base}/api/pairing', headers=good) as response:
+            assert response.status == 200
+            assert await response.json() == control.pairing_result
+        async with session.post(f'{base}/api/pairing/start', json={}, headers=good) as response:
+            assert response.status == 200
+            assert await response.json() == control.start_pairing_result
+        async with session.post(f'{base}/api/pairing/cancel', json={}, headers=good) as response:
+            assert response.status == 200
+            assert await response.json() == control.cancel_pairing_result
+    assert control.calls == [('pairing',), ('start_pairing',), ('cancel_pairing',)]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_host_bridge_adapter_ui() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/') as response:
+            html = await response.text()
+        assert 'id="adapter-select"' in html
+        assert 'for="adapter-select"' in html
+        assert 'Automatic (system default)' in html
+        assert 'id="adapter-note"' in html
+        assert 'class="host-bridge"' in html
+        assert 'id="host-bridge-title"' in html
+        assert '>Host bridge</h3>' in html
+
+        async with session.get(f'{base}/static/app.js') as response:
+            js = await response.text()
+        for needle in (
+            '/api/adapters',
+            '/api/adapter',
+            'adapter-select',
+            'adapter-note',
+            'adapterOptionLabel',
+            'Automatic (system default)',
+            '(off)',
+            'adapter.powered === false',
+            'renderAdapters',
+            'loadAdapters',
+            'handleAdapterChange',
+            'adapterSelect.addEventListener(\'change\'',
+            'state.adapters',
+        ):
+            assert needle in js
+
+        async with session.get(f'{base}/static/style.css') as response:
+            css = await response.text()
+        for needle in (
+            '.host-bridge',
+            '.host-bridge-title',
+            '.adapter-note',
+            '.adapter-note.error',
+        ):
+            assert needle in css
+
+
+@pytest.mark.asyncio
 async def test_dashboard_theme_controls_and_icon_buttons() -> None:
     control = FakeControl()
     async with running_server(control) as (_, base, session):
@@ -731,31 +1103,37 @@ async def test_dashboard_theme_controls_and_icon_buttons() -> None:
         assert 'gopro-theme' in html
         assert 'prefers-color-scheme' in html
         assert 'data-theme=' in html
-        for option in ('light', 'dark', 'system'):
-            assert f'data-theme-option="{option}"' in html
-            assert f'aria-label="{option.capitalize()} theme"' in html
-            assert f'title="{option.capitalize()} theme"' in html
+        assert 'id="theme-cycle-button"' in html
+        assert 'data-theme-cycle' in html
+        assert 'data-theme-option' not in html
+        assert 'aria-label="Color theme: System; switch to Light"' in html
+        assert 'title="Color theme: System; switch to Light"' in html
         buttons = re.findall(r'<button\b[^>]*>', html)
         assert len(buttons) >= 9
         for tag in buttons:
             assert 'aria-label=' in tag
             assert 'title=' in tag
         for required_id in (
-            'refresh-button',
             'start-button',
             'stop-button',
             'release-button',
             'sleep-button',
-            'stream-options-button',
-            'stream-options-close',
             'copy-url-button',
         ):
             assert f'id="{required_id}"' in html
         assert 'id="settings-search"' in html
         assert 'id="monitor-shell"' in html
         assert 'id="preview-badge"' in html
+        assert 'id="stage-status"' in html
+        assert 'id="connection-pill"' in html
+        assert 'id="livestream-camera-settings"' in html
+        assert '<h3 id="livestream-settings-title" class="livestream-settings-title">Livestream</h3>' in html
+        assert 'monitor-hud' not in html
+        assert 'id="livestream-pill"' not in html
         assert 'id="start-form"' in html
-        assert 'aria-controls="start-form"' in html
+        assert 'id="stream-options-button"' not in html
+        assert 'id="stream-options-close"' not in html
+        assert html.index('id="settings-drawer"') < html.index('id="start-form"')
 
         async with session.get(f'{base}/static/style.css') as response:
             css = await response.text()
@@ -777,6 +1155,10 @@ async def test_dashboard_live_audio_monitor_and_telemetry() -> None:
         async with session.get(f'{base}/') as response:
             html = await response.text()
         for required_id in (
+            'audio-popover',
+            'stats-popover',
+            'audio-panel-button',
+            'stats-panel-button',
             'audio-panel',
             'audio-state',
             'audio-meter',
@@ -785,8 +1167,9 @@ async def test_dashboard_live_audio_monitor_and_telemetry() -> None:
             'audio-dbfs',
             'sound-limit',
             'sound-limit-value',
-            'preview-play-button',
             'audio-toggle-button',
+            'pip-button',
+            'fullscreen-button',
             'telemetry-strip',
             'metric-latency',
             'metric-playback',
@@ -1024,7 +1407,9 @@ async def test_dashboard_fullscreen_player_drawer_collapsed_panels_and_progress(
         assert 'aria-hidden="true" inert' in html
         assert 'id="audio-body" class="audio-body" hidden' in html
         assert 'id="telemetry-strip" class="telemetry-strip" aria-label="Live telemetry" hidden' in html
-        assert 'id="preview-play-button" class="preview-play-button" type="button" aria-label="Start stream"' in html
+        assert '<video id="stream-video" muted playsinline autoplay>' in html
+        assert 'controls' not in html.split('<video id="stream-video"', 1)[1].split('>', 1)[0]
+        assert 'preview-play-button' not in html
         assert 'id="progress-step" class="progress-step" role="status" aria-live="polite"' in html
 
         async with session.get(f'{base}/static/app.js') as response:
@@ -1043,8 +1428,20 @@ async def test_dashboard_fullscreen_player_drawer_collapsed_panels_and_progress(
             'state.categoryOpen.get(category) === true',
             'settings-backdrop',
             'trapDrawerFocus',
+            'requestFullscreen',
+            'requestPictureInPicture',
+            'updatePlayButton',
+            'pictureInPictureEnabled',
+            'renderLivestreamCameraSettings',
+            'LIVESTREAM_CAMERA_KEYS',
+            "setting.category !== 'Livestream'",
+            'stream-fps',
+            'stream-gop',
+            'stream-idr',
         ):
             assert needle in js
+        assert 'playbackRate' not in js
+        assert 'video.controls = true' not in js
 
         async with session.get(f'{base}/static/style.css') as response:
             css = await response.text()
@@ -1053,8 +1450,9 @@ async def test_dashboard_fullscreen_player_drawer_collapsed_panels_and_progress(
             'position: fixed',
             'translateX(100%)',
             '.settings-open .settings-drawer',
-            '.preview-play-button',
+            '.preview-overlay',
             '.progress-panel',
+            '.dock-popover',
             '.settings-grid',
             'grid-template-columns: repeat(2, minmax(0, 1fr))',
         ):
@@ -1113,3 +1511,84 @@ async def test_dashboard_audio_hpf_raw_analyser_and_calibration_ui() -> None:
         assert '.calibrate-btn' in css
         assert '.audio-calibration-result' in css
         assert '.audio-calibration-row' in css
+
+
+@pytest.mark.asyncio
+async def test_dashboard_pair_onboarding_ui() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/') as response:
+            html = await response.text()
+        for required_id in (
+            'pair-screen',
+            'pair-title',
+            'pair-adapter-select',
+            'pair-adapter-note',
+            'pair-status',
+            'pair-log',
+            'pair-hint',
+            'pair-button',
+            'pair-cancel-button',
+        ):
+            assert f'id="{required_id}"' in html
+        assert '<section id="pair-screen" class="pair-screen" hidden aria-labelledby="pair-title">' in html
+        assert 'for="pair-adapter-select"' in html
+        assert 'Automatic (system default)' in html
+        assert 'id="pair-status" class="pair-status" role="status" aria-live="polite"' in html
+        assert 'id="pair-log" class="pair-log" aria-label="Pairing progress"' in html
+        assert '<ol class="pair-steps">' in html
+        assert 'Connections' in html
+        assert 'Connect Device' in html
+        assert 'phone' in html
+        assert 'id="pair-button" class="btn btn-primary pair-button" type="button"' in html
+        assert 'aria-label="Pair camera"' in html
+        assert 'title="Pair camera"' in html
+        assert 'id="pair-cancel-button" class="btn pair-cancel-button" type="button"' in html
+        assert 'aria-label="Cancel pairing"' in html
+        assert 'title="Cancel pairing"' in html
+        for tag in re.findall(r'<button\b[^>]*>', html):
+            assert 'aria-label=' in tag
+            assert 'title=' in tag
+        assert 'http://' not in html
+
+        async with session.get(f'{base}/static/app.js') as response:
+            assert response.status == 200
+            js = await response.text()
+        for needle in (
+            '/api/pairing',
+            '/api/pairing/start',
+            '/api/pairing/cancel',
+            'pair-screen',
+            'pair-button',
+            'pair-cancel-button',
+            'pair-log',
+            'pair-adapter-select',
+            'loadPairing',
+            'pollPairing',
+            'renderPairing',
+            'renderPairLog',
+            'setPairScreen',
+            'handleStartPairing',
+            'handleCancelPairing',
+            'ever_connected',
+            'pairAdapterSelect.addEventListener(\'change\'',
+            'state.pairing',
+        ):
+            assert needle in js
+
+        async with session.get(f'{base}/static/style.css') as response:
+            assert response.status == 200
+            css = await response.text()
+        for needle in (
+            '.pair-screen',
+            '.pair-card',
+            '.pair-log',
+            '.pair-log-line',
+            '.pair-log-error',
+            '.pair-status',
+            '.pair-actions',
+            '@media (max-width: 760px)',
+            '@media (max-width: 560px)',
+        ):
+            assert needle in css
+        assert 'http' not in css

@@ -44,6 +44,31 @@ class DummyControl:
     async def capabilities(self, keys: list[str] | None = None) -> dict[str, Any]:
         return {}
 
+    async def adapters(self) -> dict[str, Any]:
+        return {'selected': None, 'adapters': []}
+
+    async def set_adapter(self, adapter: str | None) -> dict[str, Any]:
+        return {'selected': adapter, 'adapters': []}
+
+    async def pairing(self) -> dict[str, Any]:
+        return {
+            'status': 'idle',
+            'running': False,
+            'connected': False,
+            'ever_connected': False,
+            'error': None,
+            'started_at': None,
+            'finished_at': None,
+            'elapsed_ms': 0,
+            'events': [],
+        }
+
+    async def start_pairing(self) -> dict[str, Any]:
+        return await self.pairing()
+
+    async def cancel_pairing(self) -> dict[str, Any]:
+        return await self.pairing()
+
 
 class FakeMonitor:
     def __init__(self, payload: dict[str, Any] | None = None) -> None:
@@ -361,6 +386,18 @@ async def test_api_monitor_disabled_when_not_configured() -> None:
         assert data['readers'] == 0
         assert data['inbound_bps'] is None
         assert data['outbound_bps'] is None
+
+
+@pytest.mark.asyncio
+async def test_api_pairing_route_uses_dummy_control_snapshot() -> None:
+    async with running_server() as (_, base, session):
+        async with session.get(f'{base}/api/pairing') as response:
+            assert response.status == 200
+            payload = await response.json()
+        assert payload['status'] == 'idle'
+        assert payload['running'] is False
+        assert payload['connected'] is False
+        assert payload['events'] == []
 
 
 @pytest.mark.asyncio

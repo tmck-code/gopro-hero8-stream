@@ -146,6 +146,11 @@ class WebServer:
         app.router.add_get('/api/status', self._status)
         app.router.add_get('/api/settings', self._settings)
         app.router.add_get('/api/capabilities', self._capabilities)
+        app.router.add_get('/api/adapters', self._adapters)
+        app.router.add_post('/api/adapter', self._set_adapter)
+        app.router.add_get('/api/pairing', self._pairing)
+        app.router.add_post('/api/pairing/start', self._start_pairing)
+        app.router.add_post('/api/pairing/cancel', self._cancel_pairing)
         app.router.add_post('/api/settings/{key}', self._set_setting)
         app.router.add_put('/api/settings/{key}', self._set_setting)
         app.router.add_post('/api/stream/start', self._start_stream)
@@ -247,6 +252,27 @@ class WebServer:
         keys_param = request.query.get('keys')
         keys = None if keys_param is None else [part.strip() for part in keys_param.split(',') if part.strip()]
         return web.json_response(await self.control.capabilities(keys))
+
+    async def _adapters(self, request: web.Request) -> web.Response:
+        return web.json_response(await self.control.adapters())
+
+    async def _set_adapter(self, request: web.Request) -> web.Response:
+        body = await _json_body(request, empty_ok=True)
+        adapter = body.get('adapter')
+        if adapter is not None and not isinstance(adapter, str):
+            raise ValueError('adapter must be a string or null')  # noqa: TRY004
+        return web.json_response(await self.control.set_adapter(adapter))
+
+    async def _pairing(self, request: web.Request) -> web.Response:
+        return web.json_response(await self.control.pairing())
+
+    async def _start_pairing(self, request: web.Request) -> web.Response:
+        await _json_body(request, empty_ok=True)
+        return web.json_response(await self.control.start_pairing())
+
+    async def _cancel_pairing(self, request: web.Request) -> web.Response:
+        await _json_body(request, empty_ok=True)
+        return web.json_response(await self.control.cancel_pairing())
 
     async def _set_setting(self, request: web.Request) -> web.Response:
         body = await _json_body(request)

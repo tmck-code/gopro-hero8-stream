@@ -6,6 +6,7 @@ HLS_PORT ?= 8888
 RTMP_API_PORT ?= 9997
 BRIDGE_PORT ?= 8766
 IFACE ?=
+ADAPTER ?=
 
 export WEB_PORT RTMP_PORT HLS_PORT RTMP_API_PORT
 
@@ -23,6 +24,7 @@ help:
 	@echo "  make lint    run ruff and mypy"
 	@echo ""
 	@echo ".env holds CAMERA_BRIDGE_TOKEN (generated on demand, mode 600, gitignored)."
+	@echo "Variables: IFACE=<net-iface> for local IP, ADAPTER=<hciN> for Linux/BlueZ Bluetooth adapter."
 
 # Create .env with a random bridge token if missing or empty; keep any existing token.
 .env:
@@ -42,7 +44,7 @@ up: .env
 
 bridge: .env
 	@token=$$(sed -n 's/^CAMERA_BRIDGE_TOKEN=//p' .env | tail -n 1); \
-	 $(UV) run gopro-live bridge --host 0.0.0.0 --port $(BRIDGE_PORT) --rtmp-api http://127.0.0.1:$(RTMP_API_PORT) --bridge-token "$$token" $(if $(IFACE),--iface $(IFACE),)
+	 $(UV) run gopro-live bridge --host 0.0.0.0 --port $(BRIDGE_PORT) --rtmp-api http://127.0.0.1:$(RTMP_API_PORT) --bridge-token "$$token" $(if $(IFACE),--iface $(IFACE),) $(if $(ADAPTER),--adapter $(ADAPTER),)
 
 run: up
 	$(MAKE) bridge
