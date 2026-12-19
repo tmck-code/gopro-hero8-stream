@@ -130,6 +130,12 @@
     <symbol id="i-layers" viewBox="0 0 24 24">
       <path d="M12 3l9 5-9 5-9-5 9-5zM3 13l9 5 9-5M3 17l9 5 9-5"></path>
     </symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24">
+      <path d="M3 12h2l2-5 3 10 3-14 3 12 2-4h3"></path>
+    </symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24">
+      <path d="M3 5h18l-7 8v6l-4-2v-4z"></path>
+    </symbol>
   </svg>
 
   <div class="app">
@@ -209,6 +215,15 @@
                 <span class="audio-title"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"></use></svg><span>Audio</span></span>
                 <span id="audio-state" class="audio-state" aria-live="polite"><svg class="icon audio-state-icon" aria-hidden="true"><use href="#i-alert"></use></svg><span id="audio-state-text">No audio</span></span>
               </div>
+              <div class="audio-readout">
+                <span id="audio-band-badge" class="audio-band-badge" title="Sound limit band">Full range</span>
+                <strong id="audio-dbfs">—</strong><span>dBFS</span>
+              </div>
+              <div class="audio-limit">
+                <label for="sound-limit">Limit</label>
+                <input id="sound-limit" type="range" min="-60" max="0" step="1" value="-12" aria-label="Sound alert limit in dBFS">
+                <output id="sound-limit-value" for="sound-limit">-12 dB</output>
+              </div>
               <div id="audio-meter" class="audio-meter" role="meter" aria-label="Preview audio level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60" aria-valuetext="Audio level -60 dBFS">
                 <div class="audio-meter-track">
                   <div id="audio-meter-zone" class="audio-meter-zone"></div>
@@ -216,11 +231,35 @@
                   <div id="audio-threshold-marker" class="audio-threshold-marker"></div>
                 </div>
               </div>
-              <div class="audio-readout"><strong id="audio-dbfs">—</strong><span>dBFS</span></div>
-              <div class="audio-limit">
-                <label for="sound-limit">Limit</label>
-                <input id="sound-limit" type="range" min="-60" max="0" step="1" value="-12" aria-label="Sound alert limit in dBFS">
-                <output id="sound-limit-value" for="sound-limit">-12 dB</output>
+              <div id="spectrum-wrap" class="spectrum-wrap">
+                <canvas id="spectrum-canvas" class="spectrum-canvas" width="600" height="92" role="img" aria-label="Live audio frequency spectrum from 30 hertz to 20 kilohertz, with the active sound limit band highlighted">Live audio frequency spectrum from 30 hertz to 20 kilohertz.</canvas>
+              </div>
+              <div class="audio-controls">
+                <div id="audio-denoise" class="audio-control-group audio-denoise">
+                  <label for="denoise-amount" class="audio-control-label" title="Gates background noise on browser preview audio only; does not change the camera stream"><svg class="icon" aria-hidden="true"><use href="#i-wave"></use></svg><span>Preview denoise</span></label>
+                  <input id="denoise-amount" type="range" min="0" max="100" step="1" value="0" aria-label="Preview denoise amount" aria-describedby="denoise-hint">
+                  <output id="denoise-value" for="denoise-amount">Off</output>
+                  <span id="denoise-hint" class="sr-only">Gates background noise in browser preview audio only. Does not affect the camera or live stream audio.</span>
+                </div>
+                <div class="audio-control-group audio-band-control">
+                  <label for="sound-band" class="audio-control-label" title="Frequency band used by the sound limit and alert"><svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg><span>Band</span></label>
+                  <div class="select-shell audio-select-shell">
+                    <select id="sound-band" aria-label="Sound limit frequency band">
+                      <option value="full" selected>Full range</option>
+                      <option value="low">Low (20-250 Hz)</option>
+                      <option value="mid">Mid (250-2000 Hz)</option>
+                      <option value="high">High (2000-20000 Hz)</option>
+                      <option value="custom">Custom</option>
+                    </select>
+                    <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                  </div>
+                  <div id="sound-band-custom" class="band-custom" hidden>
+                    <input id="sound-band-low" type="number" min="20" max="20000" step="10" value="250" aria-label="Band low frequency in hertz">
+                    <span class="band-range-sep" aria-hidden="true">-</span>
+                    <input id="sound-band-high" type="number" min="20" max="20000" step="10" value="2000" aria-label="Band high frequency in hertz">
+                    <span class="band-range-unit">Hz</span>
+                  </div>
+                </div>
               </div>
             </div>
 

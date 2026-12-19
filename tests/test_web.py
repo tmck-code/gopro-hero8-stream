@@ -805,3 +805,62 @@ async def test_dashboard_live_audio_monitor_and_telemetry() -> None:
             'Sound above limit',
         ):
             assert needle in js
+
+
+@pytest.mark.asyncio
+async def test_dashboard_audio_denoise_spectrum_and_band_limit() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/') as response:
+            html = await response.text()
+        for required_id in (
+            'audio-panel',
+            'audio-band-badge',
+            'spectrum-wrap',
+            'spectrum-canvas',
+            'audio-denoise',
+            'denoise-amount',
+            'denoise-value',
+            'denoise-hint',
+            'sound-band',
+            'sound-band-custom',
+            'sound-band-low',
+            'sound-band-high',
+        ):
+            assert f'id="{required_id}"' in html
+        assert 'id="denoise-amount" type="range" min="0" max="100" step="1" value="0"' in html
+        assert 'aria-describedby="denoise-hint"' in html
+        for option in ('full', 'low', 'mid', 'high', 'custom'):
+            assert f'value="{option}"' in html
+        assert 'id="sound-band-low" type="number" min="20" max="20000"' in html
+        assert 'id="sound-band-high" type="number" min="20" max="20000"' in html
+        for icon_id in ('i-wave', 'i-filter'):
+            assert f'id="{icon_id}"' in html
+
+        async with session.get(f'{base}/static/denoise-worklet.js') as response:
+            assert response.status == 200
+            worklet = await response.text()
+        assert "registerProcessor('gopro-denoise'" in worklet
+        assert 'AudioWorkletProcessor' in worklet
+        assert "name: 'amount'" in worklet
+
+        async with session.get(f'{base}/static/app.js') as response:
+            assert response.status == 200
+            js = await response.text()
+        for needle in (
+            'audioWorklet',
+            'addModule',
+            '/static/denoise-worklet.js',
+            'gopro-denoise',
+            'gopro-denoise',
+            'gopro-sound-band',
+            'gopro-sound-band-low',
+            'gopro-sound-band-high',
+            'getFloatFrequencyData',
+            'computeBandLevelDb',
+            'spectrum-canvas',
+            'frequencyToX',
+            'linearRampToValueAtTime',
+            'is-band-limited',
+        ):
+            assert needle in js

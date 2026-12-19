@@ -5,6 +5,16 @@ const HLS_URL = '/hls/live/gopro/index.m3u8';
 const THEME_KEY = 'gopro-theme';
 const SOUND_LIMIT_KEY = 'gopro-sound-limit-db';
 const DEFAULT_SOUND_LIMIT = -12;
+const DENOISE_KEY = 'gopro-denoise';
+const SOUND_BAND_KEY = 'gopro-sound-band';
+const SOUND_BAND_LOW_KEY = 'gopro-sound-band-low';
+const SOUND_BAND_HIGH_KEY = 'gopro-sound-band-high';
+const BAND_PRESETS = {
+  full: { low: 20, high: 20000, short: 'Full range', label: 'Full range (20-20000 Hz)' },
+  low: { low: 20, high: 250, short: 'Low', label: 'Low (20-250 Hz)' },
+  mid: { low: 250, high: 2000, short: 'Mid', label: 'Mid (250-2000 Hz)' },
+  high: { low: 2000, high: 20000, short: 'High', label: 'High (2000-20000 Hz)' },
+};
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const GLANCE_KEYS = {
   'Exposure & colour': ['protune', 'wb', 'ev'],
@@ -43,6 +53,10 @@ const state = {
     recover: 0,
   },
   soundLimit: DEFAULT_SOUND_LIMIT,
+  denoiseAmount: 0,
+  soundBand: 'full',
+  soundBandLow: 250,
+  soundBandHigh: 2000,
   monitor: {
     available: false,
     online: false,
@@ -66,6 +80,7 @@ const audio = {
   analyser: null,
   gain: null,
   data: null,
+  freqData: null,
   failed: false,
   unmuted: false,
   timer: null,
@@ -75,6 +90,24 @@ const audio = {
   aboveSince: 0,
   belowSince: 0,
   lastToastAt: 0,
+  denoiseNode: null,
+  denoiseParam: null,
+  denoiseLoadPromise: null,
+  denoiseReady: false,
+  denoiseFailed: false,
+};
+
+const spectrum = {
+  raf: null,
+  palette: {
+    bg: '#04090e',
+    bar: '#5aa9ff',
+    grid: 'rgba(255, 255, 255, 0.09)',
+    label: 'rgba(234, 242, 248, 0.58)',
+    band: 'rgba(242, 178, 74, 0.12)',
+    bandEdge: '#f2b24a',
+    alert: '#ff5b4f',
+  },
 };
 
 function byId(id) {
@@ -133,6 +166,12 @@ function applyTheme(pref, persist) {
   document.querySelectorAll('[data-theme-option]').forEach((button) => {
     button.setAttribute('aria-pressed', String(button.dataset.themeOption === normalized));
   });
+  onThemeChanged();
+}
+
+function onThemeChanged() {
+  readSpectrumPalette();
+  drawSpectrumFrame(state.preview.active);
 }
 
 function initTheme() {
@@ -255,12 +294,14 @@ function ensureAudioGraph() {
   if (!video) return null;
   if (audio.ctx && audio.analyser) {
     video.muted = false;
+    ensureDenoiseWorklet();
     return audio;
   }
   if (audio.failed) return null;
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) {
     audio.failed = true;
+    markDenoiseUnavailable('Audio unavailable');
     video.muted = !audio.unmuted;
     return null;
   }
@@ -280,7 +321,9 @@ function ensureAudioGraph() {
     audio.analyser = analyser;
     audio.gain = gain;
     audio.data = new Float32Array(analyser.fftSize);
+    audio.freqData = new Float32Array(analyser.frequencyBinCount);
     video.muted = false;
+    ensureDenoiseWorklet();
     return audio;
   } catch (err) {
     audio.failed = true;
@@ -288,9 +331,136 @@ function ensureAudioGraph() {
     audio.analyser = null;
     audio.gain = null;
     audio.data = null;
+    audio.freqData = null;
+    markDenoiseUnavailable('Audio unavailable');
     video.muted = !audio.unmuted;
     return null;
   }
+}
+
+function markDenoiseUnavailable(reason) {
+  audio.denoiseFailed = true;
+  audio.denoiseReady = false;
+  const slider = byId('denoise-amount');
+  if (slider) {
+    slider.disabled = true;
+    slider.title = 'Preview denoise is unavailable in this browser';
+  }
+  const output = byId('denoise-value');
+  if (output) {
+    output.textContent = 'Unavailable';
+    output.title = 'Preview denoise requires AudioWorklet support';
+  }
+  const group = byId('audio-denoise');
+  if (group) {
+    group.classList.add('is-unavailable');
+    group.title = `Denoise unavailable: ${reason}`;
+  }
+}
+
+function updateDenoiseUI() {
+  if (audio.denoiseFailed) return;
+  const slider = byId('denoise-amount');
+  const output = byId('denoise-value');
+  const pct = Math.round(state.denoiseAmount * 100);
+  if (slider) {
+    slider.disabled = false;
+    if (Number(slider.value) !== pct) slider.value = String(pct);
+  }
+  if (output) output.textContent = pct === 0 ? 'Off' : `${pct}%`;
+}
+
+function clampDenoiseAmount(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 0;
+  return Math.max(0, Math.min(1, number));
+}
+
+function loadDenoiseAmount() {
+  try {
+    const stored = localStorage.getItem(DENOISE_KEY);
+    if (stored !== null) {
+      const number = Number(stored);
+      if (Number.isFinite(number)) return clampDenoiseAmount(number > 1 ? number / 100 : number);
+    }
+  } catch (err) {
+    // storage can be unavailable in private or restricted contexts
+  }
+  return 0;
+}
+
+function applyDenoiseParam() {
+  if (!audio.denoiseParam || !audio.ctx) return;
+  const target = clampDenoiseAmount(state.denoiseAmount);
+  const param = audio.denoiseParam;
+  try {
+    if (typeof param.cancelScheduledValues === 'function') param.cancelScheduledValues(audio.ctx.currentTime);
+    if (typeof param.linearRampToValueAtTime === 'function') {
+      param.linearRampToValueAtTime(target, audio.ctx.currentTime + 0.05);
+    } else {
+      param.value = target;
+    }
+  } catch (err) {
+    param.value = target;
+  }
+}
+
+function setDenoiseAmount(value, persist) {
+  const amount = clampDenoiseAmount(value);
+  state.denoiseAmount = amount;
+  updateDenoiseUI();
+  applyDenoiseParam();
+  if (persist) {
+    try {
+      localStorage.setItem(DENOISE_KEY, String(Math.round(amount * 100)));
+    } catch (err) {
+      // ignore storage failures; denoise still applies for this session
+    }
+  }
+}
+
+function ensureDenoiseWorklet() {
+  if (!audio.ctx || audio.denoiseNode || audio.denoiseFailed || audio.denoiseLoadPromise) return;
+  if (!audio.ctx.audioWorklet || typeof window.AudioWorkletNode !== 'function') {
+    markDenoiseUnavailable('AudioWorklet not supported');
+    return;
+  }
+  audio.denoiseLoadPromise = (async () => {
+    try {
+      await audio.ctx.audioWorklet.addModule('/static/denoise-worklet.js');
+      if (!audio.ctx || !audio.source || !audio.analyser) return;
+      const node = new window.AudioWorkletNode(audio.ctx, 'gopro-denoise');
+      const amount = node.parameters.get('amount');
+      if (amount) amount.value = clampDenoiseAmount(state.denoiseAmount);
+      audio.source.connect(node);
+      node.connect(audio.analyser);
+      try {
+        audio.source.disconnect(audio.analyser);
+      } catch (err) {
+        try {
+          audio.source.disconnect(node);
+        } catch (cleanupErr) {
+          // node was not connected
+        }
+        try {
+          audio.source.connect(audio.analyser);
+        } catch (cleanupErr) {
+          // raw path was still attached
+        }
+        markDenoiseUnavailable('reconnect failed');
+        return;
+      }
+      audio.denoiseNode = node;
+      audio.denoiseParam = amount || null;
+      audio.denoiseReady = true;
+      updateDenoiseUI();
+      applyDenoiseParam();
+    } catch (err) {
+      markDenoiseUnavailable('load failed');
+    } finally {
+      audio.denoiseLoadPromise = null;
+    }
+  })();
 }
 
 function resumeAudio() {
@@ -375,6 +545,319 @@ function setSoundLimit(value, persist) {
       // ignore storage failures; limit still applies for this session
     }
   }
+}
+
+function clampBandFrequency(value, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.max(20, Math.min(20000, Math.round(number)));
+}
+
+function normalizeBandRange(low, high, anchor) {
+  let lo = clampBandFrequency(low, 250);
+  let hi = clampBandFrequency(high, 2000);
+  lo = Math.max(20, Math.min(19999, lo));
+  hi = Math.max(21, Math.min(20000, hi));
+  if (lo >= hi) {
+    if (anchor === 'low') hi = Math.min(20000, lo + 1);
+    else lo = Math.max(20, hi - 1);
+  }
+  if (lo >= hi) {
+    lo = 20;
+    hi = 21;
+  }
+  return { low: lo, high: hi };
+}
+
+function currentBand() {
+  if (state.soundBand === 'custom') {
+    const range = normalizeBandRange(state.soundBandLow, state.soundBandHigh, 'high');
+    return {
+      key: 'custom',
+      low: range.low,
+      high: range.high,
+      short: `${range.low}-${range.high} Hz`,
+      label: `Custom (${range.low}-${range.high} Hz)`,
+    };
+  }
+  const key = state.soundBand in BAND_PRESETS ? state.soundBand : 'full';
+  const preset = BAND_PRESETS[key];
+  return { key, low: preset.low, high: preset.high, short: preset.short, label: preset.label };
+}
+
+function loadSoundBandState() {
+  let key = 'full';
+  try {
+    const stored = localStorage.getItem(SOUND_BAND_KEY);
+    if (stored && (stored in BAND_PRESETS || stored === 'custom')) key = stored;
+  } catch (err) {
+    // storage can be unavailable in private or restricted contexts
+  }
+  let low = 250;
+  let high = 2000;
+  try {
+    const storedLow = localStorage.getItem(SOUND_BAND_LOW_KEY);
+    if (storedLow !== null) low = Number(storedLow);
+    const storedHigh = localStorage.getItem(SOUND_BAND_HIGH_KEY);
+    if (storedHigh !== null) high = Number(storedHigh);
+  } catch (err) {
+    // storage can be unavailable in private or restricted contexts
+  }
+  const range = normalizeBandRange(low, high, 'high');
+  state.soundBand = key;
+  state.soundBandLow = range.low;
+  state.soundBandHigh = range.high;
+}
+
+function resetBandMeterState() {
+  audio.smoothedDb = -60;
+  audio.aboveSince = 0;
+  audio.belowSince = 0;
+}
+
+function updateBandUI(forceInputs = false) {
+  const band = currentBand();
+  const select = byId('sound-band');
+  if (select && select.value !== band.key) select.value = band.key;
+  const custom = byId('sound-band-custom');
+  if (custom) custom.hidden = band.key !== 'custom';
+  const lowInput = byId('sound-band-low');
+  const highInput = byId('sound-band-high');
+  if (lowInput && (forceInputs || document.activeElement !== lowInput)) lowInput.value = String(state.soundBandLow);
+  if (highInput && (forceInputs || document.activeElement !== highInput)) highInput.value = String(state.soundBandHigh);
+  const badge = byId('audio-band-badge');
+  if (badge) {
+    badge.textContent = band.short;
+    badge.title = `Sound limit band: ${band.label}`;
+    badge.setAttribute('aria-label', `Active sound limit band ${band.label}`);
+    badge.classList.toggle('is-band-limited', band.key !== 'full');
+  }
+}
+
+function setSoundBand(key, persist) {
+  const normalized = key in BAND_PRESETS || key === 'custom' ? key : 'full';
+  state.soundBand = normalized;
+  resetBandMeterState();
+  updateBandUI(true);
+  if (persist) {
+    try {
+      localStorage.setItem(SOUND_BAND_KEY, normalized);
+      if (normalized === 'custom') {
+        localStorage.setItem(SOUND_BAND_LOW_KEY, String(state.soundBandLow));
+        localStorage.setItem(SOUND_BAND_HIGH_KEY, String(state.soundBandHigh));
+      }
+    } catch (err) {
+      // ignore storage failures
+    }
+  }
+  drawSpectrumFrame(state.preview.active);
+}
+
+function setSoundBandRange(low, high, persist, anchor = 'high') {
+  const range = normalizeBandRange(low, high, anchor);
+  state.soundBandLow = range.low;
+  state.soundBandHigh = range.high;
+  resetBandMeterState();
+  updateBandUI(true);
+  if (persist) {
+    try {
+      localStorage.setItem(SOUND_BAND_LOW_KEY, String(range.low));
+      localStorage.setItem(SOUND_BAND_HIGH_KEY, String(range.high));
+    } catch (err) {
+      // ignore storage failures
+    }
+  }
+  drawSpectrumFrame(state.preview.active);
+}
+
+function computeBandLevelDb(meanSquare, freqs, sampleRate, fftSize, lowHz, highHz, fullRange) {
+  const fullDb = meanSquare > 0 ? 10 * Math.log10(meanSquare) : -Infinity;
+  if (fullRange) return fullDb;
+  if (!freqs || !freqs.length || !sampleRate || !fftSize) return fullDb;
+  const nyquist = sampleRate / 2;
+  const lo = Math.max(0, lowHz);
+  const hi = Math.min(highHz, nyquist);
+  if (hi <= lo) return -Infinity;
+  let total = 0;
+  let band = 0;
+  for (let i = 1; i < freqs.length; i += 1) {
+    const db = freqs[i];
+    if (!Number.isFinite(db)) continue;
+    const power = Math.pow(10, db / 10);
+    if (!(power > 0)) continue;
+    total += power;
+    const freq = (i * sampleRate) / fftSize;
+    if (freq >= lo && freq <= hi) band += power;
+  }
+  if (!(total > 0)) return fullDb;
+  const scaled = meanSquare > 0 ? meanSquare * (band / total) : 0;
+  return scaled > 0 ? 10 * Math.log10(scaled) : -Infinity;
+}
+
+function readSpectrumPalette() {
+  if (typeof window.getComputedStyle !== 'function') return;
+  const styles = window.getComputedStyle(document.documentElement);
+  const read = (name, fallback) => {
+    const value = styles.getPropertyValue(name);
+    return value && value.trim() ? value.trim() : fallback;
+  };
+  spectrum.palette = {
+    bg: read('--spectrum-bg', '#04090e'),
+    bar: read('--spectrum-bar', '#5aa9ff'),
+    grid: read('--spectrum-grid', 'rgba(255, 255, 255, 0.09)'),
+    label: read('--spectrum-label', 'rgba(234, 242, 248, 0.58)'),
+    band: read('--spectrum-band', 'rgba(242, 178, 74, 0.12)'),
+    bandEdge: read('--spectrum-band-edge', '#f2b24a'),
+    alert: read('--spectrum-alert', '#ff5b4f'),
+  };
+}
+
+function frequencyToX(freq, width) {
+  const minF = 30;
+  const maxF = 20000;
+  const clamped = Math.max(minF, Math.min(maxF, freq));
+  const ratio = Math.log(clamped / minF) / Math.log(maxF / minF);
+  return ratio * width;
+}
+
+function ensureSpectrumCanvasSize() {
+  const canvas = byId('spectrum-canvas');
+  if (!canvas) return null;
+  const context = canvas.getContext('2d');
+  if (!context) return null;
+  const rect = canvas.getBoundingClientRect();
+  const width = Math.max(1, Math.round(rect.width));
+  const height = Math.max(1, Math.round(rect.height || 92));
+  const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  const pixelWidth = Math.round(width * dpr);
+  const pixelHeight = Math.round(height * dpr);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  context.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { canvas, context, width, height };
+}
+
+function drawSpectrumFrame(live) {
+  const sized = ensureSpectrumCanvasSize();
+  if (!sized) return;
+  const { context, width, height } = sized;
+  const palette = spectrum.palette;
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = palette.bg;
+  context.fillRect(0, 0, width, height);
+
+  const padTop = 6;
+  const padBottom = 14;
+  const plotHeight = Math.max(1, height - padTop - padBottom);
+  const plotBottom = height - padBottom;
+  const band = currentBand();
+  const xLow = frequencyToX(band.low, width);
+  const xHigh = frequencyToX(band.high, width);
+
+  context.fillStyle = palette.band;
+  context.fillRect(xLow, 0, Math.max(0, xHigh - xLow), plotBottom);
+
+  context.strokeStyle = palette.grid;
+  context.lineWidth = 1;
+  context.beginPath();
+  for (const fraction of [0.33, 0.66]) {
+    const y = Math.round(padTop + plotHeight * fraction) + 0.5;
+    context.moveTo(0, y);
+    context.lineTo(width, y);
+  }
+  context.stroke();
+
+  context.font = '10px Barlow, sans-serif';
+  context.textBaseline = 'bottom';
+  context.fillStyle = palette.label;
+  const gridFreqs = [
+    { freq: 100, label: '100 Hz', align: 'left', offset: 3 },
+    { freq: 1000, label: '1 kHz', align: 'center', offset: 0 },
+    { freq: 10000, label: '10 kHz', align: 'right', offset: -3 },
+  ];
+  context.strokeStyle = palette.grid;
+  for (const item of gridFreqs) {
+    const x = Math.round(frequencyToX(item.freq, width)) + 0.5;
+    context.beginPath();
+    context.moveTo(x, 0);
+    context.lineTo(x, plotBottom);
+    context.stroke();
+    context.textAlign = item.align;
+    context.fillText(item.label, x + item.offset, height - 2);
+  }
+
+  if (band.key !== 'full') {
+    context.strokeStyle = palette.bandEdge;
+    context.beginPath();
+    const leftX = Math.round(xLow) + 0.5;
+    const rightX = Math.round(xHigh) - 0.5;
+    context.moveTo(leftX, 0);
+    context.lineTo(leftX, plotBottom);
+    context.moveTo(rightX, 0);
+    context.lineTo(rightX, plotBottom);
+    context.stroke();
+  }
+
+  const analyser = audio.analyser;
+  if (!live || !analyser || audio.ctx?.state !== 'running') return;
+  if (!audio.freqData || audio.freqData.length !== analyser.frequencyBinCount) {
+    audio.freqData = new Float32Array(analyser.frequencyBinCount);
+  }
+  const freqs = audio.freqData;
+  analyser.getFloatFrequencyData(freqs);
+  const minDb = Number.isFinite(analyser.minDecibels) ? analyser.minDecibels : -100;
+  const maxDb = Number.isFinite(analyser.maxDecibels) ? analyser.maxDecibels : -30;
+  const rangeDb = Math.max(1, maxDb - minDb);
+  const sampleRate = Number.isFinite(audio.ctx.sampleRate) ? audio.ctx.sampleRate : 48000;
+  const fftSize = analyser.fftSize || 2048;
+  const binHz = sampleRate / fftSize;
+  const bins = freqs.length;
+  const barCount = Math.max(24, Math.min(72, Math.floor(width / 5)));
+  const slotWidth = width / barCount;
+  const gap = 1;
+  const barWidth = Math.max(1, slotWidth - gap);
+  context.fillStyle = audio.alert ? palette.alert : palette.bar;
+  for (let bar = 0; bar < barCount; bar += 1) {
+    const f0 = 30 * Math.pow(20000 / 30, bar / barCount);
+    const f1 = 30 * Math.pow(20000 / 30, (bar + 1) / barCount);
+    const i0 = Math.max(1, Math.floor(f0 / binHz));
+    const i1 = Math.min(bins, Math.max(i0 + 1, Math.ceil(f1 / binHz)));
+    if (i0 >= bins) break;
+    let maxDbValue = -Infinity;
+    for (let i = i0; i < i1; i += 1) {
+      const value = freqs[i];
+      if (Number.isFinite(value) && value > maxDbValue) maxDbValue = value;
+    }
+    if (!Number.isFinite(maxDbValue)) continue;
+    let norm = (maxDbValue - minDb) / rangeDb;
+    norm = Math.max(0, Math.min(1, norm));
+    if (norm <= 0) continue;
+    const barHeight = Math.max(1, Math.pow(norm, 0.85) * plotHeight);
+    const x = bar * slotWidth + gap / 2;
+    const y = plotBottom - barHeight;
+    context.fillRect(x, y, barWidth, barHeight);
+  }
+}
+
+function startSpectrum() {
+  if (spectrum.raf !== null) return;
+  const tick = () => {
+    spectrum.raf = null;
+    if (!state.preview.active || document.hidden) return;
+    drawSpectrumFrame(true);
+    spectrum.raf = window.requestAnimationFrame(tick);
+  };
+  spectrum.raf = window.requestAnimationFrame(tick);
+}
+
+function stopSpectrum() {
+  if (spectrum.raf !== null) {
+    window.cancelAnimationFrame(spectrum.raf);
+    spectrum.raf = null;
+  }
+  drawSpectrumFrame(false);
 }
 
 function monitorAudioAvailability() {
@@ -501,14 +984,27 @@ function updateAudioMeter() {
     setAudioStateText('locked', 'Tap speaker to enable');
     return;
   }
+  if (!audio.freqData || audio.freqData.length !== audio.analyser.frequencyBinCount) {
+    audio.freqData = new Float32Array(audio.analyser.frequencyBinCount);
+  }
   audio.analyser.getFloatTimeDomainData(audio.data);
+  audio.analyser.getFloatFrequencyData(audio.freqData);
   let sum = 0;
   for (let i = 0; i < audio.data.length; i += 1) {
     const sample = audio.data[i];
     sum += sample * sample;
   }
-  const rms = Math.sqrt(sum / audio.data.length);
-  const rawDb = rms > 1e-7 ? 20 * Math.log10(rms) : -Infinity;
+  const meanSquare = sum / audio.data.length;
+  const band = currentBand();
+  const rawDb = computeBandLevelDb(
+    meanSquare,
+    audio.freqData,
+    audio.ctx.sampleRate,
+    audio.analyser.fftSize,
+    band.low,
+    band.high,
+    band.key === 'full',
+  );
   const displayDb = Number.isFinite(rawDb) ? Math.max(-60, Math.min(0, rawDb)) : -60;
   audio.smoothedDb = Math.max(displayDb, audio.smoothedDb - 4);
   const shownDb = audio.smoothedDb;
@@ -519,7 +1015,7 @@ function updateAudioMeter() {
   }
   if (meter) {
     meter.setAttribute('aria-valuenow', shownDb.toFixed(1));
-    meter.setAttribute('aria-valuetext', `Audio level ${shownDb.toFixed(1)} dBFS`);
+    meter.setAttribute('aria-valuetext', `Audio level ${shownDb.toFixed(1)} dBFS, ${band.label}`);
   }
   const now = nowMs();
   const limit = state.soundLimit;
@@ -896,6 +1392,7 @@ function destroyPreview() {
   preview.active = false;
   preview.mode = null;
   preview.recover = 0;
+  stopSpectrum();
   updateTelemetry();
 }
 
@@ -937,6 +1434,7 @@ function startPreview() {
   showPreviewOverlay('Connecting to live preview…');
   ensureAudioGraph();
   startAudioMeter();
+  startSpectrum();
   updateTelemetry();
 
   const Hls = window.Hls;
@@ -968,6 +1466,7 @@ function startPreview() {
       stopAudioMeter();
       resetAudioUI();
       cancelFrameCounter();
+      stopSpectrum();
       setPreviewBadge('Error', 'error');
       showPreviewOverlay('Live preview failed to load', { error: true, link: true });
       updateTelemetry();
@@ -988,6 +1487,7 @@ function startPreview() {
   stopAudioMeter();
   resetAudioUI();
   cancelFrameCounter();
+  stopSpectrum();
   setAudioStateText('unavailable', 'Unavailable');
   setPreviewBadge('Unsupported', 'error');
   showPreviewOverlay('HLS preview is not supported in this browser', { error: true, link: true });
@@ -1552,11 +2052,46 @@ function init() {
   ui.copyUrlButton = byId('copy-url-button');
   ui.searchInput = byId('settings-search');
   setSoundLimit(loadSoundLimit(), false);
+  setDenoiseAmount(loadDenoiseAmount(), false);
+  loadSoundBandState();
+  updateBandUI(true);
+  const SupportCtx = window.AudioContext || window.webkitAudioContext;
+  if (!SupportCtx || typeof window.AudioWorkletNode !== 'function' || !('audioWorklet' in SupportCtx.prototype)) {
+    markDenoiseUnavailable('AudioWorklet not supported');
+  } else {
+    updateDenoiseUI();
+  }
   resetAudioUI();
   updateAudioToggleButton();
+  readSpectrumPalette();
+  drawSpectrumFrame(false);
   const soundSlider = byId('sound-limit');
   if (soundSlider) {
     soundSlider.addEventListener('input', () => setSoundLimit(soundSlider.value, true));
+  }
+  const denoiseSlider = byId('denoise-amount');
+  if (denoiseSlider) {
+    denoiseSlider.addEventListener('input', () => setDenoiseAmount(Number(denoiseSlider.value) / 100, true));
+  }
+  const bandSelect = byId('sound-band');
+  if (bandSelect) {
+    bandSelect.addEventListener('change', () => setSoundBand(bandSelect.value, true));
+  }
+  const bandLowInput = byId('sound-band-low');
+  if (bandLowInput) {
+    bandLowInput.addEventListener('change', () => {
+      const value = Number(bandLowInput.value);
+      const valid = Number.isFinite(value) && bandLowInput.value.trim() !== '';
+      setSoundBandRange(valid ? value : state.soundBandLow, state.soundBandHigh, true, 'low');
+    });
+  }
+  const bandHighInput = byId('sound-band-high');
+  if (bandHighInput) {
+    bandHighInput.addEventListener('change', () => {
+      const value = Number(bandHighInput.value);
+      const valid = Number.isFinite(value) && bandHighInput.value.trim() !== '';
+      setSoundBandRange(state.soundBandLow, valid ? value : state.soundBandHigh, true, 'high');
+    });
   }
   const audioToggle = byId('audio-toggle-button');
   if (audioToggle) audioToggle.addEventListener('click', handleAudioToggle);
@@ -1575,6 +2110,7 @@ function init() {
       setPreviewBadge('Live', 'live');
       resumeAudio();
       startAudioMeter();
+      startSpectrum();
       startFrameCounter();
       updateTelemetry();
     });
@@ -1642,8 +2178,14 @@ function init() {
   window.setInterval(() => {
     if (!document.hidden) updateTelemetry();
   }, 500);
+  window.addEventListener('resize', () => {
+    drawSpectrumFrame(state.preview.active);
+  });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
+    if (document.hidden) {
+      stopSpectrum();
+    } else {
+      if (state.preview.active) startSpectrum();
       pollStatus();
       pollMonitor();
       updateTelemetry();

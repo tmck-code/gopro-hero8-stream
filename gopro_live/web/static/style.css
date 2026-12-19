@@ -78,6 +78,13 @@
   --hud-ink: #f1f6fb;
   --hud-line: rgba(255, 255, 255, 0.16);
   --shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+  --spectrum-bg: #04090e;
+  --spectrum-bar: #5aa9ff;
+  --spectrum-grid: rgba(255, 255, 255, 0.09);
+  --spectrum-label: rgba(234, 242, 248, 0.58);
+  --spectrum-band: rgba(242, 178, 74, 0.12);
+  --spectrum-band-edge: #f2b24a;
+  --spectrum-alert: #ff5b4f;
   --font: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-display: 'Barlow Condensed', 'Barlow', -apple-system, BlinkMacSystemFont, sans-serif;
   --radius: 10px;
@@ -106,6 +113,13 @@
   --positive: #147a52;
   --monitor-bg: #071019;
   --shadow: 0 12px 26px rgba(16, 24, 32, 0.14);
+  --spectrum-bg: #071019;
+  --spectrum-bar: #3f96ff;
+  --spectrum-grid: rgba(226, 238, 248, 0.1);
+  --spectrum-label: rgba(226, 238, 248, 0.62);
+  --spectrum-band: rgba(255, 184, 76, 0.14);
+  --spectrum-band-edge: #ffc15c;
+  --spectrum-alert: #ff6a5e;
   color-scheme: light;
 }
 
@@ -1225,8 +1239,10 @@ select {
   grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-areas:
     'meta readout limit'
-    'meter meter meter';
-  gap: 7px 12px;
+    'meter meter meter'
+    'spectrum spectrum spectrum'
+    'controls controls controls';
+  gap: 8px 12px;
   align-items: center;
   padding: 9px 12px 10px;
   border-top: 1px solid var(--line);
@@ -1293,6 +1309,24 @@ select {
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
+}
+
+.audio-band-badge {
+  align-self: center;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-raised);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.audio-band-badge.is-band-limited {
+  border-color: var(--standby);
+  color: var(--standby);
 }
 
 .audio-readout strong {
@@ -1404,6 +1438,116 @@ select {
   background: var(--panel);
   color: var(--standby);
   animation: sound-alert-pulse 1.1s ease-in-out infinite;
+}
+
+.spectrum-wrap {
+  grid-area: spectrum;
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--monitor-bg);
+  overflow: hidden;
+}
+
+.spectrum-canvas {
+  display: block;
+  width: 100%;
+  height: 92px;
+}
+
+.audio-controls {
+  grid-area: controls;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-width: 0;
+}
+
+.audio-control-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.audio-control-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.audio-control-label .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--faint);
+}
+
+.audio-control-group input[type='range'] {
+  width: 92px;
+  height: 32px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.audio-control-group output {
+  min-width: 32px;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-control-group.is-unavailable {
+  opacity: 0.55;
+}
+
+.audio-control-group.is-unavailable input[type='range'] {
+  cursor: not-allowed;
+}
+
+.audio-select-shell select {
+  width: auto;
+  min-width: 132px;
+  height: 32px;
+  padding: 0 26px 0 8px;
+  font-size: 11.5px;
+}
+
+.audio-select-shell > .icon {
+  right: 6px;
+  width: 13px;
+  height: 13px;
+}
+
+.band-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.band-custom input[type='number'] {
+  width: 66px;
+  height: 32px;
+  padding: 0 5px;
+  font-size: 11.5px;
+}
+
+.band-range-unit {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 @keyframes sound-alert-pulse {
@@ -1631,7 +1775,9 @@ select {
     grid-template-areas:
       'meta readout'
       'meter meter'
-      'limit limit';
+      'limit limit'
+      'spectrum spectrum'
+      'controls controls';
     gap: 7px 10px;
     padding: 9px 10px 10px;
   }
@@ -1644,6 +1790,22 @@ select {
     flex: 1 1 auto;
     width: auto;
     min-width: 0;
+  }
+
+  .spectrum-canvas {
+    height: 84px;
+  }
+
+  .audio-controls {
+    gap: 8px 12px;
+  }
+
+  .audio-select-shell select {
+    min-width: 118px;
+  }
+
+  .band-custom input[type='number'] {
+    width: 58px;
   }
 
   .telemetry-strip {
