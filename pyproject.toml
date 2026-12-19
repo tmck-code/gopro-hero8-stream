@@ -1,0 +1,54 @@
+[build-system]
+requires = ['hatchling']
+build-backend = 'hatchling.build'
+
+[project]
+name = 'gopro-live'
+version = '0.1.0'
+description = 'Control a GoPro HERO8 over BLE and stream live video over RTMP'
+readme = 'README.md'
+requires-python = '>=3.11'
+dependencies = [
+    'bleak>=3.0',
+    'aiohttp>=3.9',
+]
+
+[project.scripts]
+gopro-live = 'gopro_live.cli:main'
+
+[dependency-groups]
+dev = [
+    'pytest>=8',
+    'pytest-asyncio>=0.24',
+    'ruff>=0.6',
+    'mypy>=1.11',
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ['gopro_live']
+
+[tool.uv]
+package = true
+
+[tool.pytest.ini_options]
+asyncio_mode = 'auto'
+asyncio_default_fixture_loop_scope = 'function'
+testpaths = ['tests']
+pythonpath = ['.']
+
+[tool.ruff]
+line-length = 120
+target-version = 'py311'
+
+[tool.ruff.lint]
+select = ['E', 'F', 'I', 'UP', 'B']
+
+[tool.ruff.format]
+quote-style = 'single'
+
+[tool.mypy]
+python_version = '3.11'
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true
+files = ['gopro_live']

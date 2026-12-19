@@ -1,0 +1,46 @@
+name: gopro-hero8-stream
+
+services:
+  rtmp:
+    image: bluenviron/mediamtx:1.22.1
+    restart: unless-stopped
+    volumes:
+      - ./rtmp/mediamtx.yml:/mediamtx.yml:ro
+    ports:
+      # RTMP ingest and HLS preview are reachable from the camera and LAN players.
+      - "${RTMP_PORT:-1935}:1935"
+      - "${HLS_PORT:-8888}:8888"
+      # Control API is for the host-side bridge only, never exposed to the LAN.
+      - "127.0.0.1:${RTMP_API_PORT:-9997}:9997"
+    deploy:
+      resources:
+        limits: { memory: 128M }
+
+  web:
+    image: gopro-hero8-stream-web:local
+    build:
+      context: .
+      target: app
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    environment:
+      # The BLE bridge runs on the host; Docker Desktop/Engine reaches it via host-gateway.
+      CAMERA_BRIDGE_URL: ${CAMERA_BRIDGE_URL:-http://host.docker.internal:8766}
+      # Shared bearer token for the host bridge API; compose fails closed if it is missing.
+      CAMERA_BRIDGE_TOKEN: "${CAMERA_BRIDGE_TOKEN:?CAMERA_BRIDGE_TOKEN is required; run make up to generate .env}"
+      # MediaMTX HLS endpoint on the compose network, proxied same-origin at /hls/.
+      HLS_UPSTREAM: ${HLS_UPSTREAM:-http://rtmp:8888}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - rtmp
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=2)" ]
+      interval: 15s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits: { memory: 256M }

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GoPro Live</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/hls.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>GoPro Live</h1>
+          <p class="subtitle">Local camera control</p>
+        </div>
+      </div>
+      <div class="status-strip">
+        <span id="connection-pill" class="pill pill-muted">Connecting…</span>
+        <span class="pill">
+          <span class="pill-label">Battery</span>
+          <strong id="battery-value">—</strong>
+        </span>
+        <span class="pill">
+          <span class="pill-label">Mode</span>
+          <strong id="mode-value">—</strong>
+        </span>
+        <span id="livestream-pill" class="pill">
+          <span class="pill-label">Stream</span>
+          <strong id="livestream-value">—</strong>
+        </span>
+        <button id="refresh-button" class="btn btn-ghost" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <div class="hero-grid">
+        <section class="card preview-card" aria-labelledby="preview-title">
+          <div class="card-head">
+            <div>
+              <h2 id="preview-title">Live preview</h2>
+              <p class="muted">Local HLS relay</p>
+            </div>
+            <span id="preview-badge" class="pill pill-muted">Offline</span>
+          </div>
+          <div class="preview-frame">
+            <video id="stream-video" muted playsinline controls autoplay></video>
+            <div id="preview-overlay" class="preview-overlay">
+              <span class="preview-overlay-icon" aria-hidden="true">▶</span>
+              <span id="preview-message">Start the stream to see the live preview</span>
+              <a id="preview-link" class="preview-link" href="/hls/live/gopro/index.m3u8" target="_blank" rel="noopener" hidden>Open HLS stream</a>
+            </div>
+          </div>
+        </section>
+
+        <section class="card stream-card" aria-labelledby="stream-title">
+        <div class="card-head">
+          <div>
+            <h2 id="stream-title">Livestream</h2>
+            <p id="livestream-description" class="muted">Waiting for camera status…</p>
+          </div>
+          <div class="stream-actions">
+            <button id="start-button" class="btn btn-primary" type="submit" form="start-form">Start stream</button>
+            <button id="stop-button" class="btn" type="button">Stop stream</button>
+            <button id="release-button" class="btn" type="button">Release Wi-Fi</button>
+            <button id="sleep-button" class="btn btn-danger" type="button">Sleep camera</button>
+          </div>
+        </div>
+
+        <form id="start-form" class="stream-form" autocomplete="off">
+          <div class="field">
+            <label for="stream-resolution">Resolution</label>
+            <select id="stream-resolution" name="resolution">
+              <option value="480">480p</option>
+              <option value="720" selected>720p</option>
+              <option value="1080">1080p</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="stream-lens">Lens</label>
+            <select id="stream-lens" name="lens">
+              <option value="" selected>Auto (camera default)</option>
+              <option value="wide">Wide</option>
+              <option value="superview">SuperView</option>
+              <option value="linear">Linear</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="stream-ssid">Wi-Fi network <span class="optional">optional</span></label>
+            <input id="stream-ssid" name="ssid" type="text" placeholder="Auto (provisioned network)">
+          </div>
+          <div class="field field-wide">
+            <label for="stream-url">RTMP URL <span class="optional">optional</span></label>
+            <input id="stream-url" name="url" type="text" placeholder="Auto — this computer">
+          </div>
+          <div class="field field-check">
+            <label class="checkbox-label" for="stream-encode">
+              <input id="stream-encode" name="encode" type="checkbox">
+              <span>Also record to SD card</span>
+            </label>
+          </div>
+
+          <details class="advanced">
+            <summary>Advanced bitrate settings</summary>
+            <div class="advanced-grid">
+              <div class="field">
+                <label for="stream-min-bitrate">Min bitrate (kbps)</label>
+                <input id="stream-min-bitrate" name="min-bitrate" type="number" min="0" step="100" value="1000">
+              </div>
+              <div class="field">
+                <label for="stream-max-bitrate">Max bitrate (kbps)</label>
+                <input id="stream-max-bitrate" name="max-bitrate" type="number" min="0" step="100" value="4000">
+              </div>
+              <div class="field">
+                <label for="stream-start-bitrate">Start bitrate (kbps)</label>
+                <input id="stream-start-bitrate" name="start-bitrate" type="number" min="0" step="100" value="2000">
+              </div>
+            </div>
+          </details>
+        </form>
+
+        <p id="resolved-url" class="resolved-url" hidden></p>
+        </section>
+      </div>
+
+      <div class="section-heading">
+        <h2>Camera settings</h2>
+        <span id="settings-summary" class="muted"></span>
+      </div>
+      <p id="missing-note" class="missing-note" hidden></p>
+      <section id="settings-root" class="settings-root" aria-live="polite">
+        <p class="loading-note">Loading camera settings…</p>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Local network only · no authentication · changes are written directly to the camera</span>
+    </footer>
+  </div>
+
+  <div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>
+</body>
+</html>
