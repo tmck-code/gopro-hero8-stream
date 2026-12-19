@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -680,3 +681,119 @@ async def test_serve_ui_false_with_auth_still_protects_api() -> None:
             assert response.status == 404
         async with session.get(f'{base}/static/app.js', headers=good) as response:
             assert response.status == 404
+
+
+@pytest.mark.asyncio
+async def test_dashboard_theme_controls_and_icon_buttons() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/') as response:
+            assert response.status == 200
+            html = await response.text()
+        assert 'gopro-theme' in html
+        assert 'prefers-color-scheme' in html
+        assert 'data-theme=' in html
+        for option in ('light', 'dark', 'system'):
+            assert f'data-theme-option="{option}"' in html
+            assert f'aria-label="{option.capitalize()} theme"' in html
+            assert f'title="{option.capitalize()} theme"' in html
+        buttons = re.findall(r'<button\b[^>]*>', html)
+        assert len(buttons) >= 9
+        for tag in buttons:
+            assert 'aria-label=' in tag
+            assert 'title=' in tag
+        for required_id in (
+            'refresh-button',
+            'start-button',
+            'stop-button',
+            'release-button',
+            'sleep-button',
+            'stream-options-button',
+            'stream-options-close',
+            'copy-url-button',
+        ):
+            assert f'id="{required_id}"' in html
+        assert 'id="settings-search"' in html
+        assert 'id="monitor-shell"' in html
+        assert 'id="preview-badge"' in html
+        assert 'id="start-form"' in html
+        assert 'aria-controls="start-form"' in html
+
+        async with session.get(f'{base}/static/style.css') as response:
+            css = await response.text()
+        assert '@font-face' in css
+        assert '/static/fonts/barlow-latin-400-normal.woff2' in css
+        assert "data-theme='light'" in css
+        async with session.get(f'{base}/static/fonts/barlow-latin-400-normal.woff2') as response:
+            assert response.status == 200
+            assert len(await response.read()) > 1000
+        async with session.get(f'{base}/static/fonts/OFL-Barlow.txt') as response:
+            assert response.status == 200
+            assert 'SIL OPEN FONT LICENSE' in await response.text()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_live_audio_monitor_and_telemetry() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/') as response:
+            html = await response.text()
+        for required_id in (
+            'audio-panel',
+            'audio-state',
+            'audio-meter',
+            'audio-bar',
+            'audio-threshold-marker',
+            'audio-dbfs',
+            'sound-limit',
+            'sound-limit-value',
+            'preview-play-button',
+            'audio-toggle-button',
+            'telemetry-strip',
+            'metric-latency',
+            'metric-playback',
+            'metric-ingest',
+            'metric-viewers',
+            'metric-video',
+            'metric-fps',
+            'metric-buffer',
+            'metric-drops',
+            'metric-source',
+        ):
+            assert f'id="{required_id}"' in html
+        assert 'id="sound-limit" type="range" min="-60" max="0" step="1" value="-12"' in html
+        assert 'role="meter"' in html
+        assert 'aria-live="polite"' in html
+        icon_ids = (
+            'i-volume-x',
+            'i-volume-2',
+            'i-clock',
+            'i-download',
+            'i-upload',
+            'i-eye',
+            'i-video',
+            'i-gauge',
+            'i-layers',
+        )
+        for icon_id in icon_ids:
+            assert f'id="{icon_id}"' in html
+
+        async with session.get(f'{base}/static/app.js') as response:
+            js = await response.text()
+        for needle in (
+            '/api/monitor',
+            'AudioContext',
+            'createMediaElementSource',
+            'createAnalyser',
+            'gopro-sound-limit-db',
+            'is-sound',
+            'requestVideoFrameCallback',
+            'bandwidthEstimate',
+            'hls.latency',
+            'videoWidth',
+            'droppedVideoFrames',
+            'inbound_bps',
+            'readers',
+            'Sound above limit',
+        ):
+            assert needle in js

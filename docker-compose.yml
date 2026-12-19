@@ -31,6 +31,8 @@ services:
       CAMERA_BRIDGE_TOKEN: "${CAMERA_BRIDGE_TOKEN:?CAMERA_BRIDGE_TOKEN is required; run make up to generate .env}"
       # MediaMTX HLS endpoint on the compose network, proxied same-origin at /hls/.
       HLS_UPSTREAM: ${HLS_UPSTREAM:-http://rtmp:8888}
+      # MediaMTX control API on the compose network, used for /api/monitor telemetry.
+      MEDIAMTX_API_URL: ${MEDIAMTX_API_URL:-http://rtmp:9997}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

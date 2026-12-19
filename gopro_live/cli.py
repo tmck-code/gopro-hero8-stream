@@ -26,7 +26,7 @@ from .protocol import (
 from .session import connect_camera
 from .settings import CATALOG
 from .stream import StreamController, StreamOptions
-from .web import CameraWebService, RemoteControl, WebServer
+from .web import CameraWebService, MediaMtxMonitor, RemoteControl, WebServer
 
 _ACTIVE_LIVESTREAM_STATES = {
     int(LivestreamState.CONFIG),
@@ -179,10 +179,12 @@ async def _serve_local(
     serve_ui: bool = True,
     auth_token: str | None = None,
     hls_upstream: str | None = None,
+    monitor_url: str | None = None,
 ) -> None:
     async with connect_camera(args.name, args.timeout, args.verbose, console) as cam:
         stream = StreamController(cam, _make_host(args), console)
         service = CameraWebService(cam, stream, console=console)
+        monitor = MediaMtxMonitor(monitor_url) if monitor_url else None
         server = WebServer(
             service,
             host=host,
@@ -190,6 +192,7 @@ async def _serve_local(
             serve_ui=serve_ui,
             auth_token=auth_token,
             hls_upstream=hls_upstream,
+            monitor=monitor,
         )
         await server.start()
         label = 'web control UI' if serve_ui else 'bridge API'
@@ -214,9 +217,11 @@ async def _serve_remote(
     *,
     auth_token: str | None = None,
     hls_upstream: str | None = None,
+    monitor_url: str | None = None,
 ) -> None:
     remote = RemoteControl(upstream, auth_token=auth_token)
-    server = WebServer(remote, host=host, port=port, hls_upstream=hls_upstream)
+    monitor = MediaMtxMonitor(monitor_url) if monitor_url else None
+    server = WebServer(remote, host=host, port=port, hls_upstream=hls_upstream, monitor=monitor)
     await server.start()
     console.info(f'proxying camera control to bridge at {upstream}')
     _log_server_urls(host, server.port, iface, console)
@@ -238,6 +243,7 @@ def _is_loopback_host(host: str) -> bool:
 async def _cmd_serve(args: argparse.Namespace, console: Console) -> None:
     upstream = args.upstream or os.environ.get('CAMERA_BRIDGE_URL')
     hls_upstream = getattr(args, 'hls_upstream', None) or os.environ.get('HLS_UPSTREAM')
+    monitor_url = getattr(args, 'rtmp_api', None) or os.environ.get('MEDIAMTX_API_URL')
     if upstream:
         await _serve_remote(
             upstream,
@@ -247,9 +253,11 @@ async def _cmd_serve(args: argparse.Namespace, console: Console) -> None:
             console,
             auth_token=_bridge_token(args),
             hls_upstream=hls_upstream,
+            monitor_url=monitor_url,
         )
     else:
         hls_upstream = hls_upstream or 'http://127.0.0.1:8888'
+        monitor_url = monitor_url or 'http://127.0.0.1:9997'
         await _serve_local(
             args,
             console,
@@ -258,6 +266,7 @@ async def _cmd_serve(args: argparse.Namespace, console: Console) -> None:
             serve_ui=True,
             auth_token=None,
             hls_upstream=hls_upstream,
+            monitor_url=monitor_url,
         )
 
 
@@ -276,6 +285,7 @@ async def _cmd_bridge(args: argparse.Namespace, console: Console) -> None:
         serve_ui=False,
         auth_token=token,
         hls_upstream=None,
+        monitor_url=None,
     )
 
 
@@ -340,7 +350,7 @@ def _add_host_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         '--rtmp-api',
         default=argparse.SUPPRESS,
-        help='MediaMTX control API URL for RTMP publisher checks (default: $MEDIAMTX_API_URL)',
+        help='MediaMTX control API URL for publisher checks and live monitor (default: $MEDIAMTX_API_URL)',
     )
 
 
@@ -353,7 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--rtmp-api',
         default=None,
-        help='MediaMTX control API URL for RTMP publisher checks (default: $MEDIAMTX_API_URL)',
+        help='MediaMTX control API URL for publisher checks and live monitor (default: $MEDIAMTX_API_URL)',
     )
     sub = parser.add_subparsers(dest='cmd', required=True)
     sub.add_parser('scan', help='list GoPro cameras advertising nearby')

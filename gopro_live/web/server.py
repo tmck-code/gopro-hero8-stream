@@ -13,6 +13,7 @@ from aiohttp import web
 
 from ..errors import GoProError
 from .hls import HlsProxy
+from .monitor import MediaMtxMonitor
 from .service import Control
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,7 @@ class WebServer:
         serve_ui: bool = True,
         auth_token: str | None = None,
         hls_upstream: str | None = None,
+        monitor: MediaMtxMonitor | None = None,
     ) -> None:
         self.control = control
         self.host = host
@@ -83,10 +85,12 @@ class WebServer:
         self.serve_ui = serve_ui
         self.auth_token = auth_token
         self.hls_proxy: HlsProxy | None = HlsProxy(hls_upstream) if hls_upstream else None
+        self.monitor = monitor
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
         self._control_closed = False
         self._hls_closed = False
+        self._monitor_closed = False
 
     @staticmethod
     def _unauthorized() -> web.Response:
@@ -135,6 +139,7 @@ class WebServer:
         if self.serve_ui:
             app.router.add_get('/', self._index)
         app.router.add_get('/api/health', self._health)
+        app.router.add_get('/api/monitor', self._monitor_stats)
         app.router.add_get('/api/state', self._state)
         app.router.add_get('/api/status', self._status)
         app.router.add_get('/api/settings', self._settings)
@@ -182,6 +187,13 @@ class WebServer:
         if not self._hls_closed and self.hls_proxy is not None:
             await self.hls_proxy.close()
             self._hls_closed = True
+        if not self._monitor_closed and self.monitor is not None:
+            closer = getattr(self.monitor, 'close', None)
+            if callable(closer):
+                result = closer()
+                if inspect.isawaitable(result):
+                    await result
+            self._monitor_closed = True
 
     async def run(self) -> None:
         await self.start()
@@ -203,6 +215,21 @@ class WebServer:
 
     async def _health(self, request: web.Request) -> web.Response:
         return web.json_response({'ok': True})
+
+    async def _monitor_stats(self, request: web.Request) -> web.Response:
+        if self.monitor is None:
+            return web.json_response(
+                {
+                    'available': False,
+                    'online': False,
+                    'error': 'monitor not configured',
+                    'tracks': [],
+                    'readers': 0,
+                    'inbound_bps': None,
+                    'outbound_bps': None,
+                },
+            )
+        return web.json_response(await self.monitor.stats())
 
     async def _state(self, request: web.Request) -> web.Response:
         return web.json_response(await self.control.state())
