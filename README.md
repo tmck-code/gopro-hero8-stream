@@ -108,7 +108,7 @@ gopro-live serve --upstream http://localhost:8766 --hls-upstream http://localhos
 `start` options: `--url`, `--ssid`, `--res 480|720|1080` (default 720),
 `--lens wide|superview|linear`, `--encode` (also record to SD card), `--skip-wifi`,
 `--wait SECONDS` (default 20), `--min-bitrate`/`--max-bitrate`/`--start-bitrate` kbps
-(default 1000/4000/2000), and `--hold`.
+(default 500/2000/1500), and `--hold`.
 
 ## Web UI
 

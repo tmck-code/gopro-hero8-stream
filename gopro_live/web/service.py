@@ -164,9 +164,9 @@ class CameraWebService:
             encode=self._bool(payload, 'encode', False),
             skip_wifi=self._bool(payload, 'skip_wifi', False),
             wait=self._float(payload, 'wait', 20.0, minimum=0.001),
-            min_bitrate=self._int(payload, 'min_bitrate', 1000, minimum=0),
-            max_bitrate=self._int(payload, 'max_bitrate', 4000, minimum=0),
-            start_bitrate=self._int(payload, 'start_bitrate', 2000, minimum=0),
+            min_bitrate=self._int(payload, 'min_bitrate', 500, minimum=0),
+            max_bitrate=self._int(payload, 'max_bitrate', 2000, minimum=0),
+            start_bitrate=self._int(payload, 'start_bitrate', 1500, minimum=0),
             hold=self._bool(payload, 'hold', False),
         )
         async with self._lock:

@@ -232,9 +232,9 @@ async def test_service_start_stream_defaults() -> None:
     options = stream.started[0]
     assert options == StreamOptions()
     assert options.resolution == '720'
-    assert options.min_bitrate == 1000
-    assert options.max_bitrate == 4000
-    assert options.start_bitrate == 2000
+    assert options.min_bitrate == 500
+    assert options.max_bitrate == 2000
+    assert options.start_bitrate == 1500
     assert camera.snapshot == snapshot
 
 

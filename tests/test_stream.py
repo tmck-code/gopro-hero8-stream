@@ -257,7 +257,7 @@ async def test_start_resets_streaming_livestream_before_configuring() -> None:
         camera.configs[0].min_bitrate,
         camera.configs[0].max_bitrate,
         camera.configs[0].start_bitrate,
-    ) == (1000, 4000, 2000)
+    ) == (500, 2000, 1500)
 
 
 @pytest.mark.asyncio

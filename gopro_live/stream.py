@@ -36,9 +36,9 @@ class StreamOptions:
     encode: bool = False
     skip_wifi: bool = False
     wait: float = 20.0
-    min_bitrate: int = 1000
-    max_bitrate: int = 4000
-    start_bitrate: int = 2000
+    min_bitrate: int = 500
+    max_bitrate: int = 2000
+    start_bitrate: int = 1500
     hold: bool = False
 
 
