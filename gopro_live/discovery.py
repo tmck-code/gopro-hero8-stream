@@ -9,6 +9,7 @@ from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
 
+from .adapters import adapter_kwargs
 from .errors import CameraNotFound
 from .protocol import GOPRO_MFR_ID, GOPRO_SERVICE
 
@@ -48,8 +49,15 @@ class CameraAdvertisement:
 class CameraFinder:
     'Discovers GoPro cameras and waits for a matching one to advertise.'
 
+    def __init__(self, adapter: str | None = None) -> None:
+        self.adapter = adapter
+
     async def scan(self, timeout: float) -> list[CameraAdvertisement]:
-        devices = await BleakScanner.discover(timeout=timeout, return_adv=True)
+        devices = await BleakScanner.discover(
+            timeout=timeout,
+            return_adv=True,
+            **adapter_kwargs(self.adapter),
+        )
         found: list[CameraAdvertisement] = []
         for device, adv in devices.values():
             if not is_gopro(adv):
@@ -80,7 +88,7 @@ class CameraFinder:
             if match(dev, adv) and not found.done():
                 found.set_result((dev, adv))
 
-        async with BleakScanner(on_adv):
+        async with BleakScanner(on_adv, **adapter_kwargs(self.adapter)):
             try:
                 return await asyncio.wait_for(found, timeout)
             except TimeoutError:

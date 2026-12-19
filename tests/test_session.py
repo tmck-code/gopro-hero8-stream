@@ -427,6 +427,450 @@ async def test_concurrent_disconnect_errors_do_not_duplicate_reconnect() -> None
     assert factory.connections[1].exited
 
 
+async def test_reconnect_closes_old_connection_and_uses_new_camera() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    first = FakeCamera('one')
+    second = FakeCamera('two')
+    factory = FakeFactory([first, second], events)
+
+    async with CameraSupervisor(factory, console, retry_delay=10.0) as supervisor:
+        assert (await supervisor.status_snapshot()).battery == 90
+        await supervisor.reconnect()
+        await _wait_until(lambda: supervisor._camera is second)
+        assert events == [('enter', 'one'), ('exit', 'one'), ('enter', 'two')]
+        assert factory.connections[0].exited
+        assert factory.connections[1].exited is False
+        assert factory.calls == 2
+        assert console.by_level('warn') == []
+        assert console.by_level('ok') == ['BLE reconnected']
+
+        calls_before = len(first.calls)
+        assert (await supervisor.status_snapshot()).battery == 90
+        assert len(first.calls) == calls_before
+        assert any(call[0] == 'status_snapshot' for call in second.calls)
+        assert supervisor.ever_connected is True
+
+    assert factory.connections[1].exited
+    assert supervisor._camera is None
+    assert supervisor._reconnect_task is None
+
+
+async def test_reconnect_retries_and_logs_failures() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    first = FakeCamera('one')
+    second = FakeCamera('two')
+    factory = FakeFactory([first, OSError('no adapter'), RuntimeError('still offline'), second], events)
+
+    async with CameraSupervisor(factory, console, retry_delay=0.005) as supervisor:
+        await supervisor.reconnect()
+        await _wait_until(lambda: supervisor._camera is second)
+        assert factory.calls == 4
+        assert console.by_level('warn') == [
+            'BLE reconnect failed: no adapter; retrying…',
+            'BLE reconnect failed: still offline; retrying…',
+        ]
+        assert console.by_level('ok') == ['BLE reconnected']
+        assert (await supervisor.status_snapshot()).battery == 90
+
+    assert factory.connections[0].exited
+    assert factory.connections[1].exited
+
+
+async def test_reconnect_when_closed_is_noop() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    first = FakeCamera('one')
+    factory = FakeFactory([first], events)
+    supervisor = CameraSupervisor(factory, console, retry_delay=0.01)
+    await supervisor.__aenter__()
+    await supervisor.__aexit__(None, None, None)
+
+    calls = factory.calls
+    tasks_before = asyncio.all_tasks()
+    await supervisor.reconnect()
+    assert factory.calls == calls
+    assert supervisor._camera is None
+    assert supervisor._stack is None
+    assert supervisor._reconnect_task is None
+    assert asyncio.all_tasks() == tasks_before
+
+
+async def test_reconnect_without_current_camera_supersedes_pending_retry() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    first = FakeCamera('one')
+    first.fail = CameraUnavailable('link lost')
+    first.fail_method = 'status_snapshot'
+    second = FakeCamera('two')
+    factory = FakeFactory([first, second], events)
+
+    async with CameraSupervisor(factory, console, retry_delay=10.0) as supervisor:
+        with pytest.raises(CameraUnavailable):
+            await supervisor.status_snapshot()
+        assert supervisor._camera is None
+        pending = supervisor._reconnect_task
+        assert pending is not None and not pending.done()
+
+        await supervisor.reconnect()
+        await _wait_until(lambda: supervisor._camera is second)
+        assert pending.done()
+        assert factory.calls == 2
+        await _wait_until(lambda: supervisor._reconnect_task is None)
+        assert (await supervisor.status_snapshot()).battery == 90
+
+    assert factory.connections[1].exited
+
+
+async def test_reconnect_supersedes_inflight_reconnect_attempt_without_duplicates() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    first = FakeCamera('one')
+    first.fail = CameraUnavailable('link lost')
+    first.fail_method = 'status_snapshot'
+    second = FakeCamera('two')
+    entered = asyncio.Event()
+
+    class SlowConnection:
+        async def __aenter__(self) -> FakeCamera:
+            entered.set()
+            await asyncio.Future()
+            raise AssertionError('unreachable')
+
+        async def __aexit__(self, *exc: object) -> bool:
+            return False
+
+    factory = FakeFactory([first, lambda: SlowConnection(), second], events)
+    async with CameraSupervisor(factory, console, retry_delay=0.001) as supervisor:
+        with pytest.raises(CameraUnavailable):
+            await supervisor.status_snapshot()
+        await asyncio.wait_for(entered.wait(), 1.0)
+        inflight = supervisor._reconnect_task
+        assert inflight is not None
+
+        await supervisor.reconnect()
+        assert inflight.done()
+        await _wait_until(lambda: supervisor._camera is second)
+        assert factory.calls == 3
+        assert len(factory.connections) == 2
+        assert (await supervisor.status_snapshot()).battery == 90
+        assert console.by_level('ok') == ['BLE reconnected']
+        assert supervisor._reconnect_task is None
+
+    assert factory.connections[0].exited
+    assert factory.connections[1].exited
+
+
+class GatedConnection:
+    def __init__(self, camera: FakeCamera, entered: asyncio.Event, gate: asyncio.Event) -> None:
+        self.camera = camera
+        self.entered = entered
+        self.gate = gate
+        self.exited = False
+
+    async def __aenter__(self) -> FakeCamera:
+        self.entered.set()
+        await self.gate.wait()
+        return self.camera
+
+    async def __aexit__(self, *exc: object) -> bool:
+        self.exited = True
+        return False
+
+
+async def test_enter_without_connect_on_enter_skips_connection() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    factory = FakeFactory([FakeCamera('one')], events)
+    supervisor = CameraSupervisor(factory, console, retry_delay=0.01, connect_on_enter=False)
+    tasks_before = asyncio.all_tasks()
+
+    async with supervisor:
+        assert supervisor.connected is False
+        assert supervisor.ever_connected is False
+        assert factory.calls == 0
+        assert supervisor._camera is None
+        assert supervisor._stack is None
+        assert supervisor._reconnect_task is None
+        assert asyncio.all_tasks() == tasks_before
+
+    assert supervisor._closed is True
+    assert supervisor.connected is False
+    assert supervisor.ever_connected is False
+    assert factory.calls == 0
+    assert supervisor._reconnect_task is None
+    assert events == []
+
+
+async def test_explicit_connect_installs_camera_and_repeated_connect_is_noop() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    camera = FakeCamera('one')
+    factory = FakeFactory([camera], events)
+
+    async with CameraSupervisor(factory, console, connect_on_enter=False) as supervisor:
+        assert supervisor.connected is False
+        await supervisor.connect()
+        assert supervisor.connected is True
+        assert supervisor.ever_connected is True
+        assert factory.calls == 1
+        assert supervisor._reconnect_task is None
+        assert (await supervisor.status_snapshot()).battery == 90
+        assert ('status_snapshot', (), {}) in camera.calls
+
+        await supervisor.connect()
+        assert factory.calls == 1
+        assert supervisor.connected is True
+        assert factory.connections[0].exited is False
+        assert events == [('enter', 'one')]
+
+    assert factory.connections[0].exited
+
+
+async def test_explicit_connect_failure_raises_and_retry_succeeds() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    camera = FakeCamera('one')
+    factory = FakeFactory([OSError('no camera'), camera], events)
+
+    async with CameraSupervisor(factory, console, retry_delay=0.01, connect_on_enter=False) as supervisor:
+        with pytest.raises(OSError, match='no camera'):
+            await supervisor.connect()
+        assert supervisor.connected is False
+        assert supervisor.ever_connected is False
+        assert factory.calls == 1
+        assert factory.connections == []
+        assert supervisor._reconnect_task is None
+
+        tasks_before = asyncio.all_tasks()
+        await asyncio.sleep(0.03)
+        assert factory.calls == 1
+        assert supervisor._reconnect_task is None
+        assert asyncio.all_tasks() == tasks_before
+
+        await supervisor.connect()
+        assert supervisor.connected is True
+        assert supervisor.ever_connected is True
+        assert factory.calls == 2
+        assert factory.connections[0].exited is False
+        assert (await supervisor.status_snapshot()).battery == 90
+
+    assert factory.connections[0].exited
+
+
+async def test_cancelled_explicit_connect_closes_opened_stack() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    camera = FakeCamera('one')
+    lock_ref: list[asyncio.Lock] = []
+
+    class LockHoldingConnection(FakeConnection):
+        def __init__(self, cam: FakeCamera) -> None:
+            super().__init__(cam, events)
+            self.locked = asyncio.Event()
+
+        async def __aenter__(self) -> FakeCamera:
+            result = await super().__aenter__()
+            await lock_ref[0].acquire()
+            self.locked.set()
+            return result
+
+    connections: list[LockHoldingConnection] = []
+
+    def make() -> LockHoldingConnection:
+        connection = LockHoldingConnection(camera)
+        connections.append(connection)
+        return connection
+
+    factory = FakeFactory([make, camera], events)
+    supervisor = CameraSupervisor(factory, console, connect_on_enter=False)
+    lock_ref.append(supervisor._lock)
+
+    async with supervisor:
+        task = asyncio.create_task(supervisor.connect())
+        await _wait_until(lambda: bool(connections))
+        await asyncio.wait_for(connections[0].locked.wait(), 1.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        supervisor._lock.release()
+
+        assert connections[0].exited
+        assert supervisor.connected is False
+        assert supervisor.ever_connected is False
+        assert supervisor._camera is None
+        assert supervisor._stack is None
+        assert supervisor._connecting is False
+
+        await supervisor.connect()
+        assert supervisor.connected is True
+        assert supervisor.ever_connected is True
+        assert factory.calls == 2
+
+    assert factory.connections[0].exited
+
+
+async def test_connect_after_close_raises_camera_unavailable() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    factory = FakeFactory([FakeCamera('one')], events)
+    supervisor = CameraSupervisor(factory, console, connect_on_enter=False)
+
+    async with supervisor:
+        pass
+
+    with pytest.raises(CameraUnavailable, match='camera supervisor is closed'):
+        await supervisor.connect()
+    assert factory.calls == 0
+    assert supervisor.connected is False
+    assert supervisor.ever_connected is False
+
+
+async def test_exit_during_explicit_connect_discards_opened_connection() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    camera = FakeCamera('one')
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    made: list[GatedConnection] = []
+
+    def make() -> GatedConnection:
+        connection = GatedConnection(camera, entered, gate)
+        made.append(connection)
+        return connection
+
+    factory = FakeFactory([make], events)
+    supervisor = CameraSupervisor(factory, console, connect_on_enter=False)
+    await supervisor.__aenter__()
+    task = asyncio.create_task(supervisor.connect())
+    await asyncio.wait_for(entered.wait(), 1.0)
+
+    await supervisor.__aexit__(None, None, None)
+    assert supervisor._closed is True
+    gate.set()
+
+    with pytest.raises(CameraUnavailable, match='camera supervisor is closed'):
+        await task
+    assert made[0].exited
+    assert supervisor.connected is False
+    assert supervisor.ever_connected is False
+    assert supervisor._camera is None
+    assert supervisor._stack is None
+    assert supervisor._connecting is False
+
+
+async def test_concurrent_explicit_connect_raises_in_progress() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    camera = FakeCamera('one')
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    made: list[GatedConnection] = []
+
+    def make() -> GatedConnection:
+        connection = GatedConnection(camera, entered, gate)
+        made.append(connection)
+        return connection
+
+    factory = FakeFactory([make], events)
+    async with CameraSupervisor(factory, console, connect_on_enter=False) as supervisor:
+        first = asyncio.create_task(supervisor.connect())
+        await asyncio.wait_for(entered.wait(), 1.0)
+        with pytest.raises(CameraUnavailable, match='camera connection already in progress'):
+            await supervisor.connect()
+        assert factory.calls == 1
+
+        gate.set()
+        await first
+        assert supervisor.connected is True
+        assert supervisor.ever_connected is True
+        assert supervisor._connecting is False
+
+    assert made[0].exited
+
+
+async def test_connect_while_reconnect_task_pending_raises_in_progress() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    first = FakeCamera('one')
+    first.fail = CameraUnavailable('link lost')
+    first.fail_method = 'status_snapshot'
+    second = FakeCamera('two')
+    factory = FakeFactory([first, second], events)
+
+    async with CameraSupervisor(factory, console, retry_delay=10.0) as supervisor:
+        with pytest.raises(CameraUnavailable):
+            await supervisor.status_snapshot()
+        pending = supervisor._reconnect_task
+        assert pending is not None and not pending.done()
+
+        with pytest.raises(CameraUnavailable, match='camera connection already in progress'):
+            await supervisor.connect()
+        assert factory.calls == 1
+        assert supervisor.connected is False
+        assert supervisor.ever_connected is True
+
+    assert pending.done()
+    assert supervisor._reconnect_task is None
+
+
+async def test_call_before_pairing_raises_not_connected_without_reconnect() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    factory = FakeFactory([FakeCamera('one')], events)
+
+    async with CameraSupervisor(factory, console, retry_delay=0.005, connect_on_enter=False) as supervisor:
+        with pytest.raises(CameraUnavailable) as excinfo:
+            await supervisor.status_snapshot()
+        assert str(excinfo.value) == 'no camera connected; pair a GoPro from the web UI'
+        assert supervisor._reconnect_task is None
+        assert factory.calls == 0
+        assert supervisor.connected is False
+        assert supervisor.ever_connected is False
+
+        await asyncio.sleep(0.02)
+        assert factory.calls == 0
+        assert supervisor._reconnect_task is None
+        assert events == []
+
+
+async def test_reconnect_before_pairing_is_noop() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    factory = FakeFactory([FakeCamera('one')], events)
+    supervisor = CameraSupervisor(factory, console, retry_delay=0.001, connect_on_enter=False)
+    tasks_before = asyncio.all_tasks()
+
+    async with supervisor:
+        await supervisor.reconnect()
+        assert factory.calls == 0
+        assert supervisor._reconnect_task is None
+        assert asyncio.all_tasks() == tasks_before
+        await asyncio.sleep(0.01)
+        assert factory.calls == 0
+        assert supervisor._reconnect_task is None
+        assert supervisor.ever_connected is False
+        assert supervisor.connected is False
+
+
+async def test_reconnect_loop_success_sets_ever_connected() -> None:
+    events: list[tuple[str, str]] = []
+    console = RecordingConsole()
+    camera = FakeCamera('one')
+    factory = FakeFactory([camera], events)
+
+    async with CameraSupervisor(factory, console, retry_delay=0.001, connect_on_enter=False) as supervisor:
+        assert supervisor.ever_connected is False
+        async with supervisor._lock:
+            supervisor._spawn_reconnect_locked()
+        await _wait_until(lambda: supervisor.connected and supervisor._reconnect_task is None)
+        assert supervisor.ever_connected is True
+        assert (await supervisor.status_snapshot()).battery == 90
+
+    assert factory.connections[0].exited
+
+
 async def test_bleak_link_rejects_disconnected_event_and_flag() -> None:
     console = LinkConsole()
     client = FakeBleakClient(connected=False)

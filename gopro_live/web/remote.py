@@ -109,3 +109,18 @@ class RemoteControl:
     async def capabilities(self, keys: list[str] | None = None) -> dict[str, Any]:
         params = None if keys is None else {'keys': ','.join(keys)}
         return await self._request('GET', '/api/capabilities', params=params)
+
+    async def adapters(self) -> dict[str, Any]:
+        return await self._request('GET', '/api/adapters')
+
+    async def set_adapter(self, adapter: str | None) -> dict[str, Any]:
+        return await self._request('POST', '/api/adapter', json_body={'adapter': adapter})
+
+    async def pairing(self) -> dict[str, Any]:
+        return await self._request('GET', '/api/pairing')
+
+    async def start_pairing(self) -> dict[str, Any]:
+        return await self._request('POST', '/api/pairing/start', json_body={})
+
+    async def cancel_pairing(self) -> dict[str, Any]:
+        return await self._request('POST', '/api/pairing/cancel', json_body={})

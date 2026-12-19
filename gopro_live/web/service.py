@@ -4,8 +4,11 @@ import asyncio
 from dataclasses import fields
 from typing import Any, Protocol
 
+from ..adapters import AdapterController
 from ..camera import GoProCamera
 from ..console import Console, NullConsole
+from ..errors import GoProError
+from ..pairing import PairingController
 from ..protocol import LENSES, WINDOW_SIZES
 from ..settings import CATALOG, Setting, SettingCatalog
 from ..stream import StreamController, StreamOptions
@@ -34,6 +37,16 @@ class Control(Protocol):
 
     async def capabilities(self, keys: list[str] | None = None) -> dict[str, Any]: ...
 
+    async def adapters(self) -> dict[str, Any]: ...
+
+    async def set_adapter(self, adapter: str | None) -> dict[str, Any]: ...
+
+    async def pairing(self) -> dict[str, Any]: ...
+
+    async def start_pairing(self) -> dict[str, Any]: ...
+
+    async def cancel_pairing(self) -> dict[str, Any]: ...
+
 
 _STREAM_OPTION_KEYS = frozenset(field.name for field in fields(StreamOptions))
 
@@ -47,11 +60,15 @@ class CameraWebService:
         stream: StreamController,
         catalog: SettingCatalog = CATALOG,
         console: Console | None = None,
+        adapters: AdapterController | None = None,
+        pairing: PairingController | None = None,
     ) -> None:
         self.camera = camera
         self.stream = stream
         self.catalog = catalog
         self.console: Console = console if console is not None else NullConsole()
+        self._adapters = adapters if adapters is not None else AdapterController(None)
+        self._pairing = pairing
         self._lock = asyncio.Lock()
 
     async def status(self) -> dict[str, Any]:
@@ -172,6 +189,37 @@ class CameraWebService:
     async def sleep(self) -> None:
         async with self._lock:
             await self.camera.sleep()
+
+    async def adapters(self) -> dict[str, Any]:
+        return await self._adapters.snapshot()
+
+    async def set_adapter(self, adapter: str | None) -> dict[str, Any]:
+        return await self._adapters.select(adapter)
+
+    async def pairing(self) -> dict[str, Any]:
+        if self._pairing is not None:
+            return self._pairing.snapshot()
+        return {
+            'status': 'idle',
+            'running': False,
+            'connected': False,
+            'ever_connected': False,
+            'error': None,
+            'started_at': None,
+            'finished_at': None,
+            'elapsed_ms': 0,
+            'events': [],
+        }
+
+    async def start_pairing(self) -> dict[str, Any]:
+        if self._pairing is None:
+            raise GoProError('pairing is not configured')
+        return self._pairing.start()
+
+    async def cancel_pairing(self) -> dict[str, Any]:
+        if self._pairing is None:
+            raise GoProError('pairing is not configured')
+        return await self._pairing.cancel()
 
     async def capabilities(self, keys: list[str] | None = None) -> dict[str, Any]:
         async with self._lock:

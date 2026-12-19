@@ -9,11 +9,13 @@ import os
 from pathlib import Path
 from typing import cast
 
+from .adapters import AdapterController
 from .camera import GoProCamera
 from .console import Console
 from .discovery import CameraFinder
 from .errors import GoProError
 from .host import Host, LocalHost, MediaMtxHost
+from .pairing import PairingController
 from .protocol import (
     FLATMODES,
     GROUP_NAMES,
@@ -50,7 +52,7 @@ def _make_host(args: argparse.Namespace) -> Host:
 
 
 async def _do_scan(args: argparse.Namespace, console: Console) -> None:
-    cameras = await CameraFinder().scan(args.timeout)
+    cameras = await CameraFinder(getattr(args, 'adapter', None)).scan(args.timeout)
     if not cameras:
         raise GoProError('no GoPro found: is it on, awake, and not connected to the phone app?')
     for cam in cameras:
@@ -148,6 +150,8 @@ def _log_server_urls(host: str, port: int, iface: str | None, console: Console, 
 async def _keep_alive_loop(cam: GoProCamera | CameraSupervisor, console: Console) -> None:
     while True:
         await asyncio.sleep(3)
+        if not getattr(cam, 'connected', True):
+            continue
         try:
             await cam.keep_alive()
         except (GoProError, TimeoutError) as exc:
@@ -171,6 +175,21 @@ async def _graceful_stop(cam: GoProCamera | CameraSupervisor, stream: StreamCont
         console.warn(f'could not stop stream cleanly: {_exc_text(exc)}')
 
 
+async def _handle_adapter_change(
+    controller: AdapterController,
+    current_adapter: dict[str, str | None],
+    cam: CameraSupervisor,
+    console: Console,
+) -> None:
+    current_adapter['adapter'] = controller.selected
+    label = controller.selected or 'system default'
+    if cam.ever_connected:
+        console.info(f'switching Bluetooth adapter to {label}, reconnecting…')
+        await cam.reconnect()
+    else:
+        console.info(f'switching Bluetooth adapter to {label}; it will be used on pairing')
+
+
 async def _serve_local(
     args: argparse.Namespace,
     console: Console,
@@ -182,14 +201,45 @@ async def _serve_local(
     hls_upstream: str | None = None,
     monitor_url: str | None = None,
 ) -> None:
+    initial_adapter = cast(str | None, getattr(args, 'adapter', None))
+    current_adapter: dict[str, str | None] = {'adapter': initial_adapter}
+    cam: CameraSupervisor
+
+    async def pair_connect() -> None:
+        await cam.connect()
+
+    pairing = PairingController(
+        pair_connect,
+        lambda: cam.connected,
+        ever_connected=lambda: cam.ever_connected,
+        describe_adapter=lambda: current_adapter['adapter'],
+        console=console,
+    )
     async with CameraSupervisor(
-        lambda: connect_camera(args.name, args.timeout, args.verbose, console),
-        console,
+        lambda: connect_camera(
+            args.name,
+            args.timeout,
+            args.verbose,
+            pairing.console,
+            adapter=current_adapter['adapter'],
+        ),
+        pairing.console,
+        connect_on_enter=False,
     ) as cam:
+        async def on_adapter_change() -> None:
+            await _handle_adapter_change(controller, current_adapter, cam, console)
+
+        controller = AdapterController(initial_adapter, on_change=on_adapter_change)
         stream = StreamController(cam, _make_host(args), console)
         # CameraSupervisor delegates the full camera interface, but CameraWebService
         # is annotated with the concrete GoProCamera type.
-        service = CameraWebService(cast(GoProCamera, cam), stream, console=console)
+        service = CameraWebService(
+            cast(GoProCamera, cam),
+            stream,
+            console=console,
+            adapters=controller,
+            pairing=pairing,
+        )
         monitor = MediaMtxMonitor(monitor_url) if monitor_url else None
         server = WebServer(
             service,
@@ -210,7 +260,8 @@ async def _serve_local(
             keepalive.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await keepalive
-            await _graceful_stop(cam, stream, console)
+            if cam.ever_connected:
+                await _graceful_stop(cam, stream, console)
             await server.stop()
 
 
@@ -306,7 +357,13 @@ async def run(args: argparse.Namespace) -> None:
     if args.cmd == 'bridge':
         await _cmd_bridge(args, console)
         return
-    async with connect_camera(args.name, args.timeout, args.verbose, console) as cam:
+    async with connect_camera(
+        args.name,
+        args.timeout,
+        args.verbose,
+        console,
+        adapter=getattr(args, 'adapter', None),
+    ) as cam:
         if args.cmd == 'start':
             options = StreamOptions(
                 url=args.url,
@@ -347,6 +404,14 @@ async def run(args: argparse.Namespace) -> None:
             raise GoProError(f'unknown command {args.cmd!r}')
 
 
+def _add_adapter_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        '--adapter',
+        default=argparse.SUPPRESS,
+        help='Bluetooth adapter name, e.g. hci1 (Linux/BlueZ; default: system default)',
+    )
+
+
 def _add_host_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         '--iface',
@@ -358,6 +423,7 @@ def _add_host_options(parser: argparse.ArgumentParser) -> None:
         default=argparse.SUPPRESS,
         help='MediaMTX control API URL for publisher checks and live monitor (default: $MEDIAMTX_API_URL)',
     )
+    _add_adapter_option(parser)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -371,8 +437,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help='MediaMTX control API URL for publisher checks and live monitor (default: $MEDIAMTX_API_URL)',
     )
+    parser.add_argument(
+        '--adapter',
+        default=None,
+        help='Bluetooth adapter name, e.g. hci1 (Linux/BlueZ; default: system default)',
+    )
     sub = parser.add_subparsers(dest='cmd', required=True)
-    sub.add_parser('scan', help='list GoPro cameras advertising nearby')
+    scan = sub.add_parser('scan', help='list GoPro cameras advertising nearby')
+    _add_adapter_option(scan)
     start = sub.add_parser('start', help='join home Wi-Fi and start RTMP livestream')
     start.add_argument('--url', help='RTMP URL (default rtmp://<host-lan-ip>:1935/live/gopro)')
     start.add_argument('--ssid', help='provisioned SSID to join (default: the one the camera flags configured)')

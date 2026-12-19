@@ -1,6 +1,7 @@
 'use strict';
 
-const CATEGORY_ORDER = ['Exposure & colour', 'Video', 'Livestream'];
+const CATEGORY_ORDER = ['Exposure & colour', 'Video'];
+const LIVESTREAM_CAMERA_KEYS = ['stream-fps', 'stream-rec-res', 'stream-rec-fps', 'stream-gop', 'stream-idr'];
 const HLS_URL = '/hls/live/gopro/index.m3u8';
 const THEME_KEY = 'gopro-theme';
 const SOUND_LIMIT_KEY = 'gopro-sound-limit-db';
@@ -22,7 +23,6 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const GLANCE_KEYS = {
   'Exposure & colour': ['protune', 'wb', 'ev'],
   Video: ['resolution', 'fps', 'lens'],
-  Livestream: ['stream-res', 'stream-window', 'stream-bitrate'],
 };
 const SHORT_NAMES = {
   protune: 'Protune',
@@ -38,7 +38,6 @@ const SHORT_NAMES = {
 const CATEGORY_ICONS = {
   'Exposure & colour': 'i-sun',
   Video: 'i-video',
-  Livestream: 'i-signal',
 };
 const PROGRESS_STEPS = {
   request: 0.05,
@@ -61,6 +60,7 @@ const FOCUSABLE_SELECTOR = [
   'textarea:not([disabled])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
+const PAIR_LOG_LEVELS = ['info', 'ok', 'warn', 'error', 'print', 'tx', 'rx'];
 
 const ui = {};
 const mediaQuery = typeof window.matchMedia === 'function'
@@ -76,7 +76,6 @@ const state = {
   lastStreamError: null,
   pollErrorShown: false,
   statusPollInFlight: false,
-  refreshBusy: false,
   resolvedUrl: '',
   filtering: false,
   categoryOpen: new Map(),
@@ -99,6 +98,7 @@ const state = {
   },
   preview: {
     active: false,
+    playing: false,
     mode: null,
     hls: null,
     recover: 0,
@@ -125,6 +125,27 @@ const state = {
     readers: 0,
     inbound_bps: null,
     outbound_bps: null,
+  },
+  adapters: {
+    selected: null,
+    adapters: [],
+    busy: false,
+  },
+  pairing: {
+    visible: true,
+    status: 'idle',
+    running: false,
+    connected: false,
+    everConnected: false,
+    error: null,
+    startedAt: null,
+    finishedAt: null,
+    elapsedMs: 0,
+    events: [],
+    pollInFlight: false,
+    renderedKey: null,
+    successToastShown: false,
+    busy: false,
   },
   playback: {
     fps: null,
@@ -212,9 +233,35 @@ function getStoredThemePref() {
   return current === 'light' || current === 'dark' || current === 'system' ? current : 'system';
 }
 
+const THEME_ORDER = ['light', 'dark', 'system'];
+const THEME_ICONS = {
+  light: 'i-sun',
+  dark: 'i-moon',
+  system: 'i-monitor',
+};
+
 function resolveTheme(pref) {
   if (pref === 'system') return mediaQuery && mediaQuery.matches ? 'dark' : 'light';
   return pref;
+}
+
+function nextTheme(pref) {
+  const index = THEME_ORDER.indexOf(pref);
+  return THEME_ORDER[(index + 1) % THEME_ORDER.length];
+}
+
+function updateThemeButton(pref) {
+  const button = byId('theme-cycle-button');
+  if (!button) return;
+  const current = pref.charAt(0).toUpperCase() + pref.slice(1);
+  const next = nextTheme(pref);
+  const nextLabel = next.charAt(0).toUpperCase() + next.slice(1);
+  const label = `Color theme: ${current}; switch to ${nextLabel}`;
+  button.setAttribute('aria-label', label);
+  button.setAttribute('title', label);
+  button.dataset.themeCurrent = pref;
+  const use = byId('theme-cycle-use');
+  if (use) use.setAttribute('href', `#${THEME_ICONS[pref] || 'i-monitor'}`);
 }
 
 function applyTheme(pref, persist) {
@@ -228,9 +275,7 @@ function applyTheme(pref, persist) {
       // ignore storage failures; theme still applies for this session
     }
   }
-  document.querySelectorAll('[data-theme-option]').forEach((button) => {
-    button.setAttribute('aria-pressed', String(button.dataset.themeOption === normalized));
-  });
+  updateThemeButton(normalized);
   onThemeChanged();
 }
 
@@ -241,9 +286,10 @@ function onThemeChanged() {
 
 function initTheme() {
   applyTheme(getStoredThemePref(), false);
-  document.querySelectorAll('[data-theme-option]').forEach((button) => {
-    button.addEventListener('click', () => applyTheme(button.dataset.themeOption, true));
-  });
+  const cycleButton = byId('theme-cycle-button');
+  if (cycleButton) {
+    cycleButton.addEventListener('click', () => applyTheme(nextTheme(getStoredThemePref()), true));
+  }
   if (!mediaQuery) return;
   const onChange = () => {
     if (getStoredThemePref() === 'system') applyTheme('system', false);
@@ -334,18 +380,6 @@ function setConnection(mode) {
 }
 
 /* Live preview */
-function setPlayButtonVisible(visible, label) {
-  const button = byId('preview-play-button');
-  const text = byId('preview-play-label');
-  if (!button) return;
-  button.hidden = !visible;
-  if (label) {
-    button.setAttribute('aria-label', label);
-    button.setAttribute('title', label);
-    if (text) text.textContent = label;
-  }
-}
-
 function showPreviewOverlay(message, options = {}) {
   const overlay = byId('preview-overlay');
   const text = byId('preview-message');
@@ -355,9 +389,6 @@ function showPreviewOverlay(message, options = {}) {
   overlay.hidden = false;
   overlay.classList.toggle('preview-overlay-error', Boolean(options.error));
   if (link) link.hidden = !options.link;
-  if (options.play !== undefined) {
-    setPlayButtonVisible(Boolean(options.play), options.playLabel || 'Start stream');
-  }
 }
 
 function hidePreviewOverlay() {
@@ -366,8 +397,101 @@ function hidePreviewOverlay() {
 }
 
 function showPlayBlocked() {
-  showPreviewOverlay('Click to play the live preview', { play: true, playLabel: 'Play live preview' });
+  state.preview.playing = false;
+  showPreviewOverlay('Playback paused — press play in the toolbar to resume');
   setPreviewBadge('Paused', 'warn');
+  updatePlayButton();
+}
+
+function streamIsLive() {
+  const camera = state.camera || {};
+  return Boolean(camera.livestream && camera.livestream.streaming);
+}
+
+function updatePlayButton() {
+  const button = byId('start-button');
+  if (!button) return;
+  const live = streamIsLive();
+  const playing = Boolean(state.preview.active && state.preview.playing);
+  button.hidden = live && playing;
+  let label = 'Start stream';
+  if (live) label = 'Play live preview';
+  else if (state.lastStreamError) label = 'Retry stream start';
+  button.setAttribute('aria-label', label);
+  button.setAttribute('title', label);
+  updatePipButton();
+}
+
+function updateFullscreenButton() {
+  const button = byId('fullscreen-button');
+  if (!button) return;
+  const active = Boolean(document.fullscreenElement);
+  const label = active ? 'Exit fullscreen' : 'Enter fullscreen';
+  button.setAttribute('aria-label', label);
+  button.setAttribute('title', label);
+  button.setAttribute('aria-pressed', String(active));
+}
+
+async function handleFullscreenToggle() {
+  const target = byId('monitor-shell');
+  if (!target) return;
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (typeof target.requestFullscreen === 'function') await target.requestFullscreen();
+  } catch (err) {
+    showToast('Fullscreen is not available', 'error');
+  }
+}
+
+function updatePipButton() {
+  const button = byId('pip-button');
+  const video = byId('stream-video');
+  if (!button) return;
+  const active = Boolean(video && document.pictureInPictureElement === video);
+  const label = active ? 'Exit picture-in-picture' : 'Picture-in-picture';
+  button.setAttribute('aria-label', label);
+  button.setAttribute('title', label);
+  button.setAttribute('aria-pressed', String(active));
+  button.disabled = !state.preview.active;
+}
+
+async function handlePipToggle() {
+  const video = byId('stream-video');
+  if (!video) return;
+  try {
+    if (document.pictureInPictureElement === video) await document.exitPictureInPicture();
+    else if (typeof video.requestPictureInPicture === 'function') await video.requestPictureInPicture();
+  } catch (err) {
+    showToast('Picture-in-picture is not available', 'error');
+  }
+}
+
+function initPlayerTools() {
+  const video = byId('stream-video');
+  const fullscreenButton = byId('fullscreen-button');
+  const pipButton = byId('pip-button');
+  if (fullscreenButton) {
+    const monitor = byId('monitor-shell');
+    const supported = Boolean(
+      monitor && typeof monitor.requestFullscreen === 'function' && document.fullscreenEnabled !== false,
+    );
+    if (!supported) fullscreenButton.hidden = true;
+    else fullscreenButton.addEventListener('click', handleFullscreenToggle);
+  }
+  document.addEventListener('fullscreenchange', updateFullscreenButton);
+  updateFullscreenButton();
+  if (pipButton) {
+    const supported = Boolean(
+      video && document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function',
+    );
+    if (!supported) pipButton.hidden = true;
+    else pipButton.addEventListener('click', handlePipToggle);
+  }
+  if (video) {
+    video.addEventListener('enterpictureinpicture', updatePipButton);
+    video.addEventListener('leavepictureinpicture', updatePipButton);
+  }
+  updatePipButton();
 }
 
 /* Slide-over settings and collapsed panels */
@@ -382,6 +506,7 @@ function setSettingsDrawer(open, returnFocus = true) {
     drawer.setAttribute('aria-hidden', 'false');
     document.body.classList.add('settings-open');
     if (toggle) toggle.setAttribute('aria-expanded', 'true');
+    loadAdapters();
     window.setTimeout(() => {
       if (!state.settingsOpen) return;
       const search = byId('settings-search');
@@ -427,10 +552,15 @@ function trapDrawerFocus(event) {
 }
 
 function setAudioExpanded(open) {
-  state.audioExpanded = Boolean(open);
+  const expanded = Boolean(open);
+  if (expanded && state.statsExpanded) setStatsExpanded(false);
+  state.audioExpanded = expanded;
   const panel = byId('audio-panel');
+  const popover = byId('audio-popover');
   const body = byId('audio-body');
   const button = byId('audio-panel-toggle');
+  const dockButton = byId('audio-panel-button');
+  if (popover) popover.hidden = !state.audioExpanded;
   if (body) body.hidden = !state.audioExpanded;
   if (panel) panel.dataset.expanded = String(state.audioExpanded);
   if (button) {
@@ -438,6 +568,12 @@ function setAudioExpanded(open) {
     button.setAttribute('aria-expanded', String(state.audioExpanded));
     button.setAttribute('aria-label', label);
     button.setAttribute('title', label);
+  }
+  if (dockButton) {
+    const label = state.audioExpanded ? 'Hide audio controls' : 'Audio controls';
+    dockButton.setAttribute('aria-expanded', String(state.audioExpanded));
+    dockButton.setAttribute('aria-label', label);
+    dockButton.setAttribute('title', label);
   }
   if (state.audioExpanded) {
     readSpectrumPalette();
@@ -449,10 +585,15 @@ function setAudioExpanded(open) {
 }
 
 function setStatsExpanded(open) {
-  state.statsExpanded = Boolean(open);
+  const expanded = Boolean(open);
+  if (expanded && state.audioExpanded) setAudioExpanded(false);
+  state.statsExpanded = expanded;
   const panel = byId('stats-panel');
+  const popover = byId('stats-popover');
   const strip = byId('telemetry-strip');
   const button = byId('stats-toggle-button');
+  const dockButton = byId('stats-panel-button');
+  if (popover) popover.hidden = !state.statsExpanded;
   if (strip) strip.hidden = !state.statsExpanded;
   if (panel) panel.dataset.expanded = String(state.statsExpanded);
   if (button) {
@@ -460,6 +601,12 @@ function setStatsExpanded(open) {
     button.setAttribute('aria-expanded', String(state.statsExpanded));
     button.setAttribute('aria-label', label);
     button.setAttribute('title', label);
+  }
+  if (dockButton) {
+    const label = state.statsExpanded ? 'Hide stream stats' : 'Stream stats';
+    dockButton.setAttribute('aria-expanded', String(state.statsExpanded));
+    dockButton.setAttribute('aria-label', label);
+    dockButton.setAttribute('title', label);
   }
 }
 
@@ -1865,17 +2012,14 @@ function attemptVideoPlay() {
 
 function handlePlayPreview() {
   if (state.streamBusy) return;
-  const camera = state.camera || {};
-  const streaming = Boolean(camera.livestream && camera.livestream.streaming);
   const video = byId('stream-video');
-  if (streaming) {
+  if (streamIsLive()) {
     if (!state.preview.active) {
       startPreview();
       return;
     }
     if (!video) return;
     resumeAudio();
-    setPlayButtonVisible(false);
     attemptVideoPlay();
     return;
   }
@@ -1900,7 +2044,6 @@ function destroyPreview() {
   cancelFrameCounter();
   resetAudioUI();
   suspendAudio();
-  setPlayButtonVisible(false);
   if (preview.hls) {
     try {
       preview.hls.destroy();
@@ -1911,7 +2054,6 @@ function destroyPreview() {
   }
   const video = byId('stream-video');
   if (video) {
-    video.controls = false;
     try {
       video.pause();
     } catch (err) {
@@ -1925,9 +2067,11 @@ function destroyPreview() {
     }
   }
   preview.active = false;
+  preview.playing = false;
   preview.mode = null;
   preview.recover = 0;
   stopSpectrum();
+  updatePlayButton();
   updateTelemetry();
 }
 
@@ -1953,7 +2097,9 @@ function handleHlsFatalError(hls, data) {
   }
   const detail = data && data.details ? ` (${data.details})` : '';
   showPreviewOverlay(`Live preview failed to load${detail}`, { error: true, link: true, play: false });
+  state.preview.playing = false;
   setPreviewBadge('Error', 'error');
+  updatePlayButton();
 }
 
 function startPreview() {
@@ -1962,11 +2108,13 @@ function startPreview() {
   const video = byId('stream-video');
   if (!video) return;
   preview.active = true;
+  preview.playing = false;
   preview.mode = null;
   preview.hls = null;
   preview.recover = 0;
   setPreviewBadge('Connecting…', 'warn');
   showPreviewOverlay('Connecting to live preview…', { play: false });
+  updatePlayButton();
   ensureAudioGraph();
   startAudioMeter();
   startSpectrum();
@@ -1975,7 +2123,6 @@ function startPreview() {
   const Hls = window.Hls;
   if (Hls && typeof Hls.isSupported === 'function' && Hls.isSupported()) {
     preview.mode = 'hls';
-    video.controls = false;
     try {
       const hls = new Hls({
         liveSyncDurationCount: 3,
@@ -1995,15 +2142,16 @@ function startPreview() {
       hls.attachMedia(video);
     } catch (err) {
       preview.active = false;
+      preview.playing = false;
       preview.hls = null;
       preview.mode = null;
-      video.controls = false;
       stopAudioMeter();
       resetAudioUI();
       cancelFrameCounter();
       stopSpectrum();
       setPreviewBadge('Error', 'error');
       showPreviewOverlay('Live preview failed to load', { error: true, link: true, play: false });
+      updatePlayButton();
       updateTelemetry();
     }
     return;
@@ -2011,14 +2159,14 @@ function startPreview() {
 
   if (typeof video.canPlayType === 'function' && video.canPlayType('application/vnd.apple.mpegurl')) {
     preview.mode = 'native';
-    video.controls = false;
     video.src = HLS_URL;
     attemptVideoPlay();
     return;
   }
 
   preview.mode = 'unsupported';
-  video.controls = false;
+  preview.active = false;
+  preview.playing = false;
   stopAudioMeter();
   resetAudioUI();
   cancelFrameCounter();
@@ -2026,6 +2174,7 @@ function startPreview() {
   setAudioStateText('unavailable', 'Unavailable');
   setPreviewBadge('Unsupported', 'error');
   showPreviewOverlay('HLS preview is not supported in this browser', { error: true, link: true, play: false });
+  updatePlayButton();
 }
 
 async function pollMonitor() {
@@ -2061,6 +2210,7 @@ async function pollMonitor() {
 }
 
 function updatePreview(camera) {
+  updatePlayButton();
   const preview = state.preview;
   const livestream = (camera && camera.livestream) || {};
   if (livestream.streaming) {
@@ -2099,17 +2249,6 @@ function renderCamera(camera) {
   else if (typeof cam.flatmode === 'number' && cam.flatmode >= 0) modeParts.push(`flatmode ${cam.flatmode}`);
   if (cam.preset_group_name && !modeParts.includes(cam.preset_group_name)) modeParts.push(cam.preset_group_name);
   setText('mode-value', modeParts.length ? modeParts.join(' / ') : '—');
-
-  const livestream = cam.livestream || {};
-  const stateName = livestream.state_name || 'unknown';
-  setText('livestream-value', stateName);
-  setText('livestream-description', livestream.description || '—');
-
-  const pill = byId('livestream-pill');
-  if (pill) {
-    pill.classList.toggle('pill-live', Boolean(livestream.streaming));
-    pill.classList.toggle('pill-error', Boolean(livestream.failed));
-  }
   updatePreview(cam);
 }
 
@@ -2253,14 +2392,38 @@ function filterSettings(query) {
   if (empty) empty.hidden = !(q && totalVisible === 0);
 }
 
+function renderLivestreamCameraSettings(settings, missing) {
+  const container = byId('livestream-camera-settings');
+  if (!container) return;
+  container.replaceChildren();
+  const byKey = new Map(settings.map((setting) => [setting.key, setting]));
+  let count = 0;
+  for (const key of LIVESTREAM_CAMERA_KEYS) {
+    const setting = byKey.get(key);
+    if (!setting) continue;
+    container.appendChild(buildSettingRow(setting));
+    count += 1;
+  }
+  if (!count) {
+    const note = document.createElement('p');
+    note.className = 'loading-note';
+    const knownMissing = (missing || []).some((item) => LIVESTREAM_CAMERA_KEYS.includes(item.key));
+    note.textContent = knownMissing
+      ? 'Camera livestream settings are unavailable in the current mode.'
+      : 'No camera livestream settings reported.';
+    container.appendChild(note);
+  }
+}
+
 function renderSettings(settings, missing) {
   const root = byId('settings-root');
   if (!root) return;
   root.replaceChildren();
   state.settings = new Map(settings.map((setting) => [setting.key, setting]));
 
+  const drawerSettings = settings.filter((setting) => setting.category !== 'Livestream');
   const grouped = new Map();
-  for (const setting of settings) {
+  for (const setting of drawerSettings) {
     const category = setting.category || 'Other';
     if (!grouped.has(category)) grouped.set(category, []);
     grouped.get(category).push(setting);
@@ -2348,6 +2511,7 @@ function renderSettings(settings, missing) {
     }
   }
 
+  renderLivestreamCameraSettings(settings, missing);
   filterSettings(ui.searchInput ? ui.searchInput.value : '');
 }
 
@@ -2419,6 +2583,292 @@ function refreshErrorOverlay() {
   else updatePreview({});
 }
 
+const ADAPTER_NOTE_DEFAULT = 'Applies to the host bridge (Linux/BlueZ). Changing it reconnects the camera. macOS always uses the system default adapter.';
+
+function adapterOptionLabel(adapter) {
+  let label = adapter.name || '';
+  if (adapter.alias) label += ` — ${adapter.alias}`;
+  if (adapter.address) label += ` (${adapter.address})`;
+  if (adapter.powered === false) label += ' (off)';
+  return label;
+}
+
+function setAdapterNote(message, isError = false) {
+  for (const id of ['adapter-note', 'pair-adapter-note']) {
+    const note = byId(id);
+    if (!note) continue;
+    note.textContent = message;
+    note.classList.toggle('error', Boolean(isError));
+  }
+}
+
+function adapterSelectsLocked() {
+  return Boolean(state.pairing.running || state.pairing.busy || state.adapters.busy);
+}
+
+function setAdapterSelectsDisabled(disabled) {
+  for (const id of ['adapter-select', 'pair-adapter-select']) {
+    const select = byId(id);
+    if (select) select.disabled = Boolean(disabled);
+  }
+}
+
+function fillAdapterSelect(select, selected, adapters) {
+  if (!select) return;
+  select.textContent = '';
+  const auto = document.createElement('option');
+  auto.value = '';
+  auto.textContent = 'Automatic (system default)';
+  select.appendChild(auto);
+  let hasSelected = false;
+  for (const adapter of adapters) {
+    if (!adapter || !adapter.name) continue;
+    const option = document.createElement('option');
+    option.value = adapter.name;
+    option.textContent = adapterOptionLabel(adapter);
+    if (adapter.name === selected) hasSelected = true;
+    select.appendChild(option);
+  }
+  if (selected && !hasSelected) {
+    const option = document.createElement('option');
+    option.value = selected;
+    option.textContent = selected;
+    select.appendChild(option);
+  }
+  select.value = selected;
+  if (select.value !== selected) select.value = '';
+  select.disabled = adapterSelectsLocked();
+}
+
+function renderAdapters(data) {
+  const selected = data && typeof data.selected === 'string' && data.selected ? data.selected : '';
+  const adapters = data && Array.isArray(data.adapters) ? data.adapters : [];
+  state.adapters = { ...state.adapters, selected: selected || null, adapters };
+  fillAdapterSelect(byId('adapter-select'), selected, adapters);
+  fillAdapterSelect(byId('pair-adapter-select'), selected, adapters);
+}
+
+async function loadAdapters() {
+  try {
+    const data = await api('/api/adapters');
+    renderAdapters(data);
+    setAdapterNote(ADAPTER_NOTE_DEFAULT, false);
+  } catch (err) {
+    setAdapterNote(`Could not load Bluetooth adapters: ${err.message}`, true);
+  }
+}
+
+async function handleAdapterChange(select) {
+  const target = select || byId('adapter-select');
+  if (!target) return;
+  const value = target.value;
+  state.adapters.busy = true;
+  setAdapterSelectsDisabled(true);
+  try {
+    const data = await api('/api/adapter', { method: 'POST', body: { adapter: value || null } });
+    renderAdapters(data);
+    setAdapterNote(ADAPTER_NOTE_DEFAULT, false);
+    const selected = state.adapters.selected;
+    showToast(selected ? `Bluetooth adapter set to ${selected}` : 'Bluetooth adapter set to system default', 'success');
+    if (state.pairing.visible) pollPairing();
+    else pollStatus();
+  } catch (err) {
+    showToast(err.message, 'error');
+    await loadAdapters();
+  } finally {
+    state.adapters.busy = false;
+    setAdapterSelectsDisabled(adapterSelectsLocked());
+  }
+}
+
+/* Pairing onboarding */
+function setPairScreen(visible) {
+  const show = Boolean(visible);
+  state.pairing.visible = show;
+  const pairScreen = byId('pair-screen');
+  const monitorShell = byId('monitor-shell');
+  const settingsToggle = byId('settings-toggle-button');
+  const stageStatus = byId('stage-status');
+  if (pairScreen) pairScreen.hidden = !show;
+  if (monitorShell) monitorShell.hidden = show;
+  if (stageStatus) stageStatus.hidden = show;
+  if (settingsToggle) {
+    settingsToggle.hidden = show;
+    settingsToggle.disabled = show;
+  }
+  if (show) {
+    if (state.settingsOpen) setSettingsDrawer(false, false);
+  }
+}
+
+function pairLogLevel(level) {
+  const value = String(level || 'info');
+  return PAIR_LOG_LEVELS.includes(value) ? value : 'info';
+}
+
+function renderPairLog() {
+  const list = byId('pair-log');
+  if (!list) return;
+  const pairing = state.pairing;
+  const events = Array.isArray(pairing.events) ? pairing.events : [];
+  const key = `${pairing.startedAt ?? ''}|${pairing.status}|${events
+    .map((ev) => `${ev.seq ?? ''}:${ev.level ?? ''}:${ev.elapsed_ms ?? ''}:${ev.message ?? ''}`)
+    .join('|')}`;
+  if (key === pairing.renderedKey) return;
+  pairing.renderedKey = key;
+  list.replaceChildren();
+  if (!events.length) {
+    const hint = document.createElement('p');
+    hint.className = 'pair-hint';
+    if (pairing.running) hint.textContent = 'Waiting for pairing events…';
+    else if (pairing.status === 'error') hint.textContent = 'No pairing events recorded.';
+    else hint.textContent = 'Pairing progress will appear here.';
+    list.appendChild(hint);
+    return;
+  }
+  const items = document.createElement('ol');
+  items.className = 'pair-log-list';
+  for (const ev of events) {
+    const level = pairLogLevel(ev && ev.level);
+    const line = document.createElement('li');
+    line.className = `pair-log-line pair-log-${level}`;
+    const ms = Math.max(0, Number(ev && ev.elapsed_ms) || 0);
+    const time = document.createElement('span');
+    time.className = 'pair-log-time';
+    time.textContent = formatElapsed(ms);
+    time.title = `${ms} ms`;
+    const message = document.createElement('span');
+    message.className = 'pair-log-message';
+    message.textContent = String((ev && ev.message) || '');
+    line.append(time, message);
+    items.appendChild(line);
+  }
+  list.appendChild(items);
+  list.scrollTop = list.scrollHeight;
+}
+
+function renderPairingControls() {
+  const pairing = state.pairing;
+  const screen = byId('pair-screen');
+  if (screen) screen.dataset.state = pairing.status;
+  const statusEl = byId('pair-status');
+  let statusText = 'Ready to pair. Put the camera in pairing mode, then choose Pair camera.';
+  if (pairing.running || pairing.status === 'pairing') {
+    statusText = `Pairing… ${formatElapsed(pairing.elapsedMs)} elapsed. Keep the camera awake and in pairing mode.`;
+  } else if (pairing.status === 'error') {
+    statusText = pairing.error ? `Pairing failed: ${pairing.error}` : 'Pairing failed.';
+  } else if (pairing.status === 'connected' || pairing.connected) {
+    statusText = 'GoPro connected.';
+  }
+  if (statusEl && statusEl.textContent !== statusText) statusEl.textContent = statusText;
+  const button = byId('pair-button');
+  if (button) {
+    const busy = Boolean(pairing.running || pairing.busy);
+    const label = busy ? 'Pairing…' : (pairing.status === 'error' ? 'Try again' : 'Pair camera');
+    if (button.textContent !== label) button.textContent = label;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('title', label);
+    button.disabled = busy;
+  }
+  const cancel = byId('pair-cancel-button');
+  if (cancel) {
+    cancel.hidden = !pairing.running;
+    cancel.disabled = Boolean(pairing.busy);
+  }
+  setAdapterSelectsDisabled(adapterSelectsLocked());
+  renderPairLog();
+}
+
+function renderPairing(data) {
+  const snapshot = data && typeof data === 'object' ? data : {};
+  const pairing = state.pairing;
+  const wasPairVisible = pairing.visible;
+  const wasConnected = pairing.connected;
+  const status = ['idle', 'pairing', 'connected', 'error'].includes(snapshot.status)
+    ? snapshot.status
+    : 'idle';
+  const connected = Boolean(snapshot.connected);
+  const everConnected = Boolean(snapshot.ever_connected);
+  pairing.status = status;
+  pairing.running = Boolean(snapshot.running);
+  pairing.connected = connected;
+  pairing.everConnected = everConnected;
+  pairing.error = snapshot.error ? String(snapshot.error) : null;
+  pairing.startedAt = snapshot.started_at ?? null;
+  pairing.finishedAt = snapshot.finished_at ?? null;
+  pairing.elapsedMs = Number.isFinite(Number(snapshot.elapsed_ms)) ? Number(snapshot.elapsed_ms) : 0;
+  pairing.events = Array.isArray(snapshot.events) ? snapshot.events : [];
+  const showPair = !connected && !everConnected;
+  if (showPair !== pairing.visible) setPairScreen(showPair);
+  if (!showPair && wasPairVisible) {
+    loadState();
+    pollStatus();
+  }
+  if (!showPair && connected && !wasConnected && !pairing.successToastShown) {
+    pairing.successToastShown = true;
+    showToast('GoPro connected', 'success');
+  }
+  renderPairingControls();
+}
+
+async function loadPairing() {
+  if (state.pairing.pollInFlight) return null;
+  state.pairing.pollInFlight = true;
+  try {
+    const data = await api('/api/pairing');
+    if (data && typeof data === 'object') renderPairing(data);
+    return data;
+  } catch (err) {
+    return null;
+  } finally {
+    state.pairing.pollInFlight = false;
+  }
+}
+
+async function pollPairing() {
+  if (document.hidden) return;
+  if (!state.pairing.visible && !state.pairing.running) return;
+  await loadPairing();
+}
+
+async function handleStartPairing() {
+  if (state.pairing.busy) return;
+  state.pairing.busy = true;
+  renderPairingControls();
+  try {
+    const data = await api('/api/pairing/start', { method: 'POST', body: {} });
+    if (data && typeof data === 'object') renderPairing(data);
+  } catch (err) {
+    showToast(err.message, 'error');
+    await loadPairing();
+  } finally {
+    state.pairing.busy = false;
+    renderPairingControls();
+  }
+}
+
+async function handleCancelPairing() {
+  if (state.pairing.busy) return;
+  state.pairing.busy = true;
+  renderPairingControls();
+  try {
+    const data = await api('/api/pairing/cancel', { method: 'POST', body: {} });
+    if (data && typeof data === 'object') renderPairing(data);
+  } catch (err) {
+    showToast(err.message, 'error');
+    await loadPairing();
+  } finally {
+    state.pairing.busy = false;
+    renderPairingControls();
+  }
+}
+
+function shouldIgnoreUnpairedError(err) {
+  return Boolean(
+    err && err.status === 503 && (state.pairing.visible || !state.pairing.everConnected),
+  );
+}
+
 async function loadState() {
   setConnection('loading');
   try {
@@ -2429,6 +2879,7 @@ async function loadState() {
     renderCamera(data.camera);
     renderSettings(data.settings || [], data.missing || []);
   } catch (err) {
+    if (shouldIgnoreUnpairedError(err)) return;
     state.connectionError = err.message;
     setConnection('offline');
     showToast(err.message, 'error');
@@ -2437,6 +2888,7 @@ async function loadState() {
 }
 
 async function pollStatus() {
+  if (state.pairing.visible) return;
   if (document.hidden || state.statusPollInFlight) return;
   state.statusPollInFlight = true;
   try {
@@ -2446,6 +2898,7 @@ async function pollStatus() {
     setConnection('online');
     renderCamera(data.camera);
   } catch (err) {
+    if (shouldIgnoreUnpairedError(err)) return;
     state.connectionError = err.message;
     setConnection('offline');
     if (!state.pollErrorShown) {
@@ -2461,7 +2914,7 @@ async function pollStatus() {
 /* Stream controls */
 function setStreamBusy(busy) {
   state.streamBusy = busy;
-  for (const id of ['start-button', 'stop-button', 'release-button', 'sleep-button', 'stream-options-button']) {
+  for (const id of ['start-button', 'stop-button', 'release-button', 'sleep-button']) {
     const button = byId(id);
     if (button) button.disabled = busy;
   }
@@ -2501,21 +2954,6 @@ async function handleCopyUrl() {
     showToast('Stream URL copied', 'success');
   } catch (err) {
     showToast('Could not copy stream URL', 'error');
-  }
-}
-
-function setStreamOptionsOpen(open) {
-  const panel = byId('start-form');
-  const button = byId('stream-options-button');
-  if (!panel) return;
-  panel.hidden = !open;
-  if (button) {
-    button.setAttribute('aria-expanded', String(open));
-    button.classList.toggle('is-active', open);
-  }
-  if (open) {
-    const first = panel.querySelector('select, input');
-    if (first) first.focus();
   }
 }
 
@@ -2848,7 +3286,6 @@ async function runStreamStart(payload) {
       if (result && result.camera) renderCamera(result.camera);
       if (url) showResolvedUrl(url);
       state.lastStreamError = null;
-      setStreamOptionsOpen(false);
       finishStreamProgress(true, { url });
       pollMonitor();
       showToast(url ? `Streaming to ${url}` : 'Stream started', 'success');
@@ -2909,22 +3346,9 @@ async function handleSleep() {
   }
 }
 
-async function handleRefresh() {
-  if (state.refreshBusy) return;
-  state.refreshBusy = true;
-  if (ui.refreshButton) ui.refreshButton.disabled = true;
-  try {
-    await loadState();
-  } finally {
-    state.refreshBusy = false;
-    if (ui.refreshButton) ui.refreshButton.disabled = false;
-  }
-}
-
 function init() {
+  setPairScreen(true);
   initTheme();
-  ui.refreshButton = byId('refresh-button');
-  ui.streamOptionsButton = byId('stream-options-button');
   ui.copyUrlButton = byId('copy-url-button');
   ui.searchInput = byId('settings-search');
   setSoundLimit(loadSoundLimit(), false);
@@ -2974,14 +3398,31 @@ function init() {
       setSoundBandRange(state.soundBandLow, valid ? value : state.soundBandHigh, true, 'high');
     });
   }
+  const adapterSelect = byId('adapter-select');
+  if (adapterSelect) {
+    adapterSelect.addEventListener('change', () => { handleAdapterChange(adapterSelect); });
+  }
+  const pairAdapterSelect = byId('pair-adapter-select');
+  if (pairAdapterSelect) {
+    pairAdapterSelect.addEventListener('change', () => { handleAdapterChange(pairAdapterSelect); });
+  }
+  const pairButton = byId('pair-button');
+  if (pairButton) pairButton.addEventListener('click', handleStartPairing);
+  const pairCancelButton = byId('pair-cancel-button');
+  if (pairCancelButton) pairCancelButton.addEventListener('click', handleCancelPairing);
   const audioToggle = byId('audio-toggle-button');
   if (audioToggle) audioToggle.addEventListener('click', handleAudioToggle);
-  const playPreviewButton = byId('preview-play-button');
-  if (playPreviewButton) playPreviewButton.addEventListener('click', handlePlayPreview);
+  const startButton = byId('start-button');
+  if (startButton) startButton.addEventListener('click', handlePlayPreview);
+  initPlayerTools();
   const audioPanelToggle = byId('audio-panel-toggle');
   if (audioPanelToggle) audioPanelToggle.addEventListener('click', () => setAudioExpanded(!state.audioExpanded));
+  const audioPanelButton = byId('audio-panel-button');
+  if (audioPanelButton) audioPanelButton.addEventListener('click', () => setAudioExpanded(!state.audioExpanded));
   const statsToggle = byId('stats-toggle-button');
   if (statsToggle) statsToggle.addEventListener('click', () => setStatsExpanded(!state.statsExpanded));
+  const statsPanelButton = byId('stats-panel-button');
+  if (statsPanelButton) statsPanelButton.addEventListener('click', () => setStatsExpanded(!state.statsExpanded));
   const settingsToggle = byId('settings-toggle-button');
   if (settingsToggle) settingsToggle.addEventListener('click', () => setSettingsDrawer(!state.settingsOpen));
   const settingsClose = byId('settings-close-button');
@@ -3004,14 +3445,14 @@ function init() {
 
   const video = byId('stream-video');
   if (video) {
-    video.controls = false;
     video.muted = false;
     video.addEventListener('playing', () => {
       if (!state.preview.active) return;
       state.preview.recover = 0;
-      video.controls = true;
+      state.preview.playing = true;
       hidePreviewOverlay();
       setPreviewBadge('Live', 'live');
+      updatePlayButton();
       resumeAudio();
       startAudioMeter();
       startSpectrum();
@@ -3039,22 +3480,6 @@ function init() {
   if (releaseButton) releaseButton.addEventListener('click', handleRelease);
   const sleepButton = byId('sleep-button');
   if (sleepButton) sleepButton.addEventListener('click', handleSleep);
-  if (ui.refreshButton) ui.refreshButton.addEventListener('click', handleRefresh);
-
-  if (ui.streamOptionsButton) {
-    ui.streamOptionsButton.addEventListener('click', () => {
-      const panel = byId('start-form');
-      if (!panel) return;
-      setStreamOptionsOpen(panel.hidden);
-    });
-  }
-  const closeOptions = byId('stream-options-close');
-  if (closeOptions) {
-    closeOptions.addEventListener('click', () => {
-      setStreamOptionsOpen(false);
-      if (ui.streamOptionsButton) ui.streamOptionsButton.focus();
-    });
-  }
   if (ui.copyUrlButton) ui.copyUrlButton.addEventListener('click', handleCopyUrl);
   if (ui.searchInput) {
     ui.searchInput.addEventListener('input', () => filterSettings(ui.searchInput.value));
@@ -3071,23 +3496,26 @@ function init() {
       setSettingsDrawer(false);
       return;
     }
-    const panel = byId('start-form');
-    if (panel && !panel.hidden) {
-      setStreamOptionsOpen(false);
-      if (ui.streamOptionsButton) ui.streamOptionsButton.focus();
-    }
   });
   document.addEventListener('pointerdown', () => {
     if (state.preview.active) resumeAudio();
   }, { capture: true });
 
-  loadState();
+  loadPairing();
+  loadAdapters();
   pollMonitor();
   updateTelemetry();
   window.setInterval(() => {
+    if (state.pairing.visible) {
+      pollPairing();
+      return;
+    }
     pollStatus();
     pollMonitor();
   }, 2000);
+  window.setInterval(() => {
+    if (!document.hidden && (state.pairing.visible || state.pairing.running)) pollPairing();
+  }, 1000);
   window.setInterval(() => {
     if (!document.hidden) updateTelemetry();
   }, 500);
@@ -3099,7 +3527,8 @@ function init() {
       stopSpectrum();
     } else {
       if (state.preview.active && state.audioExpanded) startSpectrum();
-      pollStatus();
+      if (state.pairing.visible || state.pairing.running) pollPairing();
+      else pollStatus();
       pollMonitor();
       updateTelemetry();
     }
