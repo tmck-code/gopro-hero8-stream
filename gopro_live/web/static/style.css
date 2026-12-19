@@ -200,35 +200,16 @@ select {
   min-width: 0;
 }
 
-.brand-mark {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
+.brand-avatar {
+  display: block;
+  width: 38px;
+  height: 38px;
   flex: 0 0 auto;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--accent);
-}
-
-.brand-mark::after {
-  content: '';
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 8px;
-  height: 8px;
   border-radius: 50%;
-  background: var(--tally);
-  border: 2px solid var(--bg);
-}
-
-.brand-mark .icon {
-  width: 19px;
-  height: 19px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  object-fit: cover;
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--line);
 }
 
 .brand-text {

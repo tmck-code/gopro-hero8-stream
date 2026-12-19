@@ -400,7 +400,15 @@ async def test_index_and_static_assets() -> None:
         assert 'GoPro Live' in html
         assert '/static/app.js' in html
         assert '/static/style.css' in html
+        assert '/static/avatar.svg' in html
         assert 'http://' not in html
+
+        async with session.get(f'{base}/static/avatar.svg') as response:
+            assert response.status == 200
+            assert 'svg' in response.content_type
+            avatar = await response.text()
+        assert '<svg' in avatar
+        assert 'circle' in avatar
 
         async with session.get(f'{base}/static/app.js') as response:
             assert response.status == 200
