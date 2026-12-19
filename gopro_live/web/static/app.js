@@ -10,6 +10,8 @@ const DENOISE_KEY = 'gopro-denoise';
 const SOUND_BAND_KEY = 'gopro-sound-band';
 const SOUND_BAND_LOW_KEY = 'gopro-sound-band-low';
 const SOUND_BAND_HIGH_KEY = 'gopro-sound-band-high';
+const VIDEO_ROTATION_KEY = 'gopro-video-rotation';
+const VIDEO_ROTATIONS = [0, 90, 180, 270];
 const CALIBRATION_KEY = 'gopro-noise-calibration';
 const CALIBRATION_FRAMES = 25;
 const CALIBRATION_INTERVAL_MS = 100;
@@ -108,6 +110,7 @@ const state = {
   soundBand: 'full',
   soundBandLow: 250,
   soundBandHigh: 2000,
+  videoRotation: 0,
   calibrationResult: null,
   calibration: {
     running: false,
@@ -608,6 +611,39 @@ function setStatsExpanded(open) {
     dockButton.setAttribute('aria-label', label);
     dockButton.setAttribute('title', label);
   }
+}
+
+function normalizeVideoRotation(value) {
+  const degrees = Number(value);
+  return VIDEO_ROTATIONS.includes(degrees) ? degrees : 0;
+}
+
+function loadVideoRotation() {
+  try {
+    return normalizeVideoRotation(localStorage.getItem(VIDEO_ROTATION_KEY));
+  } catch (err) {
+    return 0;
+  }
+}
+
+function applyVideoRotation(value, persist) {
+  const degrees = normalizeVideoRotation(value);
+  state.videoRotation = degrees;
+  const viewport = document.querySelector('.monitor-viewport');
+  if (viewport) viewport.dataset.videoRotation = String(degrees);
+  const select = byId('video-rotation');
+  if (select && select.value !== String(degrees)) select.value = String(degrees);
+  if (persist) {
+    try {
+      localStorage.setItem(VIDEO_ROTATION_KEY, String(degrees));
+    } catch (err) {
+      // ignore storage failures; rotation still applies for this session
+    }
+  }
+}
+
+function handleVideoRotationChange(event) {
+  applyVideoRotation(event.target.value, true);
 }
 
 /* Live audio metering */
@@ -3368,6 +3404,9 @@ function init() {
   readSpectrumPalette();
   setAudioExpanded(false);
   setStatsExpanded(false);
+  applyVideoRotation(loadVideoRotation(), false);
+  const videoRotation = byId('video-rotation');
+  if (videoRotation) videoRotation.addEventListener('change', handleVideoRotationChange);
   const soundSlider = byId('sound-limit');
   if (soundSlider) {
     soundSlider.addEventListener('input', () => setSoundLimit(soundSlider.value, true));

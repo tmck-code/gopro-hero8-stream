@@ -402,6 +402,22 @@
           </div>
           <p id="adapter-note" class="adapter-note">Applies to the host bridge (Linux/BlueZ). Changing it reconnects the camera. macOS always uses the system default adapter.</p>
         </section>
+        <section class="preview-settings" aria-labelledby="preview-settings-title">
+          <h3 id="preview-settings-title" class="host-bridge-title">Preview</h3>
+          <div class="field">
+            <label for="video-rotation">Video rotation</label>
+            <div class="select-shell">
+              <select id="video-rotation">
+                <option value="0" selected>0° (Normal)</option>
+                <option value="90">90° clockwise</option>
+                <option value="180">180°</option>
+                <option value="270">270° clockwise</option>
+              </select>
+              <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+            </div>
+          </div>
+          <p class="adapter-note">Rotates the dashboard preview only; it does not change the camera stream or HLS output.</p>
+        </section>
         <form id="start-form" class="livestream-settings-section" aria-labelledby="livestream-settings-title">
           <h3 id="livestream-settings-title" class="livestream-settings-title">Livestream</h3>
           <div class="stream-form-grid">

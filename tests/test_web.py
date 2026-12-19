@@ -1168,6 +1168,7 @@ async def test_dashboard_live_audio_monitor_and_telemetry() -> None:
             'sound-limit',
             'sound-limit-value',
             'audio-toggle-button',
+            'video-rotation',
             'pip-button',
             'fullscreen-button',
             'telemetry-strip',
@@ -1183,6 +1184,8 @@ async def test_dashboard_live_audio_monitor_and_telemetry() -> None:
         ):
             assert f'id="{required_id}"' in html
         assert 'id="sound-limit" type="range" min="-60" max="0" step="1" value="-12"' in html
+        assert 'id="video-rotation"' in html
+        assert 'value="90"' in html and 'value="270"' in html
         assert 'role="meter"' in html
         assert 'aria-live="polite"' in html
         icon_ids = (
@@ -1419,6 +1422,9 @@ async def test_dashboard_fullscreen_player_drawer_collapsed_panels_and_progress(
             'setSettingsDrawer',
             'setAudioExpanded',
             'setStatsExpanded',
+            'applyVideoRotation',
+            'handleVideoRotationChange',
+            'gopro-video-rotation',
             'runStreamStart',
             'startStreamFromUi',
             'renderProgressPanel',

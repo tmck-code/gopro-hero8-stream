@@ -156,7 +156,9 @@ gopro-live serve --upstream http://localhost:8766 --hls-upstream http://localhos
 The dashboard shows connection, battery, mode and livestream status; start/stop,
 release Wi-Fi, and sleep controls; and grouped camera settings (`Exposure & colour`,
 `Video`) with validation and read-back errors shown inline. The top-right **Settings**
-drawer contains a single **Livestream** section combining stream start options
+drawer contains a **Preview** section with video rotation (0°, 90°, 180°, 270°, persisted in
+the browser and applied to the dashboard preview only) and a single **Livestream** section
+combining stream start options
 (resolution, lens, encode, SSID, URL, min/max/start bitrate) with the camera-reported
 livestream settings (fps, record resolution/fps, GOP, IDR), without duplicate resolution
 or bitrate controls. It polls status every 2 seconds.
