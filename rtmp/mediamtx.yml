@@ -1,0 +1,47 @@
+# MediaMTX: RTMP ingest and HLS playback. The control API is published only on the
+# host loopback by docker-compose; the container sees the Docker bridge source IP,
+# so the API permission is granted to the single internal user.
+logLevel: info
+logDestinations: [stdout]
+
+api: true
+apiAddress: :9997
+
+metrics: false
+pprof: false
+playback: false
+
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+      - action: read
+      - action: playback
+      - action: api
+
+rtsp: false
+
+rtmp: true
+rtmpEncryption: "no"
+rtmpAddress: :1935
+
+hls: true
+hlsAddress: :8888
+hlsEncryption: false
+hlsAlwaysRemux: true
+hlsVariant: mpegts
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50M
+
+webrtc: false
+srt: false
+moq: false
+
+paths:
+  live/gopro:
+    source: publisher
