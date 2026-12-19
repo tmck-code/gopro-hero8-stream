@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark" data-theme-pref="system">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>GoPro Live</title>
   <link rel="icon" href="/static/avatar.svg" type="image/svg+xml">
@@ -136,143 +136,173 @@
     <symbol id="i-filter" viewBox="0 0 24 24">
       <path d="M3 5h18l-7 8v6l-4-2v-4z"></path>
     </symbol>
+    <symbol id="i-target" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="7"></circle>
+      <circle cx="12" cy="12" r="1.5"></circle>
+      <path d="M12 2v4M12 18v4M2 12h4M18 12h4"></path>
+    </symbol>
   </svg>
 
-  <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <img class="brand-avatar" src="/static/avatar.svg" alt="" width="38" height="38">
-        <div class="brand-text">
-          <h1>GoPro Live</h1>
-          <span class="brand-sub">Camera control</span>
+  <div class="app" id="app">
+    <header class="stage-topbar">
+      <div class="stage-topbar-left">
+        <div class="stage-chip brand-chip">
+          <img class="brand-avatar" src="/static/avatar.svg" alt="" width="34" height="34">
+          <div class="brand-text">
+            <h1>GoPro Live</h1>
+            <span class="brand-sub">Camera control</span>
+          </div>
         </div>
+        <button id="progress-open-button" class="stage-chip progress-chip" type="button" aria-label="Show stream start progress" title="Show stream start progress" hidden>
+          <span class="progress-chip-spinner" aria-hidden="true"><svg class="icon icon-sm"><use href="#i-refresh"></use></svg></span>
+          <span id="progress-chip-text">Starting 0:00</span>
+        </button>
       </div>
-      <div class="topbar-actions">
-        <div class="theme-switch" role="group" aria-label="Color theme">
+      <div class="stage-topbar-right">
+        <div class="theme-switch stage-chip" role="group" aria-label="Color theme">
           <button type="button" class="icon-btn theme-btn" data-theme-option="light" aria-label="Light theme" title="Light theme" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-sun"></use></svg></button>
           <button type="button" class="icon-btn theme-btn" data-theme-option="dark" aria-label="Dark theme" title="Dark theme" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg></button>
           <button type="button" class="icon-btn theme-btn" data-theme-option="system" aria-label="System theme" title="System theme" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg></button>
         </div>
-        <button id="refresh-button" class="icon-btn" type="button" aria-label="Refresh camera status and settings" title="Refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg></button>
+        <button id="refresh-button" class="icon-btn stage-icon" type="button" aria-label="Refresh camera status and settings" title="Refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg></button>
+        <button id="settings-toggle-button" class="stage-chip action-btn" type="button" aria-label="Camera settings" title="Camera settings" aria-expanded="false" aria-controls="settings-drawer">
+          <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>
+          <span class="action-label">Settings</span>
+        </button>
       </div>
     </header>
 
-    <main class="content">
-      <div class="workspace">
-        <section class="monitor-column" aria-label="Live preview and stream controls">
-          <div id="monitor-shell" class="monitor-shell">
-            <div class="monitor-viewport">
-              <video id="stream-video" muted playsinline controls autoplay></video>
-              <div class="viewfinder" aria-hidden="true">
-                <span></span><span></span><span></span><span></span>
-              </div>
-              <div class="monitor-hud">
-                <div class="hud-cluster">
-                  <span id="livestream-pill" class="hud-chip pill">
-                    <svg class="icon" aria-hidden="true"><use href="#i-signal"></use></svg>
-                    <strong id="livestream-value">—</strong>
-                  </span>
-                  <span id="connection-pill" class="hud-chip pill pill-muted">Connecting…</span>
-                </div>
-                <div class="hud-cluster">
-                  <span class="hud-chip pill">
-                    <svg class="icon" aria-hidden="true"><use href="#i-battery"></use></svg>
-                    <strong id="battery-value">—</strong>
-                  </span>
-                  <span class="hud-chip pill">
-                    <svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>
-                    <strong id="mode-value">—</strong>
-                  </span>
-                </div>
-              </div>
-              <div id="preview-overlay" class="preview-overlay">
-                <span class="preview-overlay-icon" aria-hidden="true"><svg class="icon"><use href="#i-play"></use></svg></span>
-                <span id="preview-message">Start the stream to see the live preview</span>
-                <button id="preview-play-button" class="preview-play-button" type="button" aria-label="Play live preview" title="Play live preview" hidden><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg><span>Play preview</span></button>
-                <a id="preview-link" class="preview-link" href="/hls/live/gopro/index.m3u8" target="_blank" rel="noopener" hidden>Open HLS stream <svg class="icon icon-sm" aria-hidden="true"><use href="#i-external"></use></svg></a>
-              </div>
-              <span id="preview-badge" class="preview-badge pill pill-muted">Offline</span>
+    <main class="player-stage">
+      <div id="monitor-shell" class="monitor-shell">
+        <div class="monitor-viewport">
+          <video id="stream-video" muted playsinline controls autoplay></video>
+          <div class="viewfinder" aria-hidden="true">
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <div class="monitor-hud">
+            <div class="hud-cluster">
+              <span id="livestream-pill" class="hud-chip pill">
+                <svg class="icon" aria-hidden="true"><use href="#i-signal"></use></svg>
+                <strong id="livestream-value">—</strong>
+              </span>
+              <span id="connection-pill" class="hud-chip pill pill-muted">Connecting…</span>
             </div>
-
-            <div class="monitor-footer">
-              <div class="livestream-detail">
-                <span class="detail-label">Livestream</span>
-                <span id="livestream-description" class="detail-value">Waiting for camera status…</span>
-              </div>
-              <div class="dock" role="toolbar" aria-label="Stream controls">
-                <button id="start-button" class="icon-btn dock-btn dock-primary" type="submit" form="start-form" aria-label="Start stream" title="Start stream"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></button>
-                <button id="stop-button" class="icon-btn dock-btn" type="button" aria-label="Stop stream" title="Stop stream"><svg class="icon" aria-hidden="true"><use href="#i-stop"></use></svg></button>
-                <button id="release-button" class="icon-btn dock-btn" type="button" aria-label="Release Wi-Fi network" title="Release Wi-Fi"><svg class="icon" aria-hidden="true"><use href="#i-wifi-off"></use></svg></button>
-                <button id="sleep-button" class="icon-btn dock-btn" type="button" aria-label="Sleep camera" title="Sleep camera"><svg class="icon" aria-hidden="true"><use href="#i-sleep"></use></svg></button>
-                <button id="audio-toggle-button" class="icon-btn dock-btn" type="button" aria-label="Unmute preview audio" title="Unmute preview audio" aria-pressed="false"><svg class="icon" aria-hidden="true"><use id="audio-toggle-use" href="#i-volume-x"></use></svg></button>
-                <span class="dock-divider" aria-hidden="true"></span>
-                <button id="stream-options-button" class="icon-btn dock-btn" type="button" aria-label="Stream options" title="Stream options" aria-expanded="false" aria-controls="start-form"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg></button>
-              </div>
+            <div class="hud-cluster">
+              <span class="hud-chip pill">
+                <svg class="icon" aria-hidden="true"><use href="#i-battery"></use></svg>
+                <strong id="battery-value">—</strong>
+              </span>
+              <span class="hud-chip pill">
+                <svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>
+                <strong id="mode-value">—</strong>
+              </span>
+              <span id="preview-badge" class="hud-chip pill preview-badge pill-muted">Offline</span>
             </div>
+          </div>
+          <div id="preview-overlay" class="preview-overlay">
+            <button id="preview-play-button" class="preview-play-button" type="button" aria-label="Start stream" title="Start stream">
+              <svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>
+              <span id="preview-play-label" class="sr-only">Start stream</span>
+            </button>
+            <span id="preview-message">Stream is off</span>
+            <a id="preview-link" class="preview-link" href="/hls/live/gopro/index.m3u8" target="_blank" rel="noopener" hidden>Open HLS stream <svg class="icon icon-sm" aria-hidden="true"><use href="#i-external"></use></svg></a>
+          </div>
 
-            <div id="audio-panel" class="audio-panel" data-state="idle">
-              <div class="audio-meta">
+          <div class="dock stage-dock" role="toolbar" aria-label="Stream controls">
+            <button id="start-button" class="icon-btn dock-btn dock-primary" type="submit" form="start-form" aria-label="Start stream" title="Start stream"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></button>
+            <button id="stop-button" class="icon-btn dock-btn" type="button" aria-label="Stop stream" title="Stop stream"><svg class="icon" aria-hidden="true"><use href="#i-stop"></use></svg></button>
+            <button id="release-button" class="icon-btn dock-btn" type="button" aria-label="Release Wi-Fi network" title="Release Wi-Fi"><svg class="icon" aria-hidden="true"><use href="#i-wifi-off"></use></svg></button>
+            <button id="sleep-button" class="icon-btn dock-btn" type="button" aria-label="Sleep camera" title="Sleep camera"><svg class="icon" aria-hidden="true"><use href="#i-sleep"></use></svg></button>
+            <button id="audio-toggle-button" class="icon-btn dock-btn" type="button" aria-label="Unmute preview audio" title="Unmute preview audio" aria-pressed="false"><svg class="icon" aria-hidden="true"><use id="audio-toggle-use" href="#i-volume-x"></use></svg></button>
+            <span class="dock-divider" aria-hidden="true"></span>
+            <button id="stream-options-button" class="icon-btn dock-btn" type="button" aria-label="Stream options" title="Stream options" aria-expanded="false" aria-controls="start-form"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg></button>
+          </div>
+
+          <div class="stage-tray">
+            <section id="audio-panel" class="audio-panel" data-state="idle" data-expanded="false" aria-label="Audio monitoring">
+              <div class="audio-summary">
                 <span class="audio-title"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"></use></svg><span>Audio</span></span>
                 <span id="audio-state" class="audio-state" aria-live="polite"><svg class="icon audio-state-icon" aria-hidden="true"><use href="#i-alert"></use></svg><span id="audio-state-text">No audio</span></span>
-              </div>
-              <div class="audio-readout">
                 <span id="audio-band-badge" class="audio-band-badge" title="Sound limit band">Full range</span>
-                <strong id="audio-dbfs">—</strong><span>dBFS</span>
+                <div class="audio-readout"><strong id="audio-dbfs">—</strong><span>dBFS</span></div>
+                <button id="audio-panel-toggle" class="icon-btn icon-btn-sm summary-toggle" type="button" aria-label="Expand audio controls" title="Expand audio controls" aria-expanded="false" aria-controls="audio-body"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
               </div>
-              <div class="audio-limit">
-                <label for="sound-limit">Limit</label>
-                <input id="sound-limit" type="range" min="-60" max="0" step="1" value="-12" aria-label="Sound alert limit in dBFS">
-                <output id="sound-limit-value" for="sound-limit">-12 dB</output>
-              </div>
-              <div id="audio-meter" class="audio-meter" role="meter" aria-label="Preview audio level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60" aria-valuetext="Audio level -60 dBFS">
-                <div class="audio-meter-track">
-                  <div id="audio-meter-zone" class="audio-meter-zone"></div>
-                  <div id="audio-bar" class="audio-bar"></div>
-                  <div id="audio-threshold-marker" class="audio-threshold-marker"></div>
-                </div>
-              </div>
-              <div id="spectrum-wrap" class="spectrum-wrap">
-                <canvas id="spectrum-canvas" class="spectrum-canvas" width="600" height="92" role="img" aria-label="Live audio frequency spectrum from 30 hertz to 20 kilohertz, with the active sound limit band highlighted">Live audio frequency spectrum from 30 hertz to 20 kilohertz.</canvas>
-              </div>
-              <div class="audio-controls">
-                <div id="audio-denoise" class="audio-control-group audio-denoise">
-                  <label for="denoise-amount" class="audio-control-label" title="Gates background noise on browser preview audio only; does not change the camera stream"><svg class="icon" aria-hidden="true"><use href="#i-wave"></use></svg><span>Preview denoise</span></label>
-                  <input id="denoise-amount" type="range" min="0" max="100" step="1" value="0" aria-label="Preview denoise amount" aria-describedby="denoise-hint">
-                  <output id="denoise-value" for="denoise-amount">Off</output>
-                  <span id="denoise-hint" class="sr-only">Gates background noise in browser preview audio only. Does not affect the camera or live stream audio.</span>
-                </div>
-                <div class="audio-control-group audio-band-control">
-                  <label for="sound-band" class="audio-control-label" title="Frequency band used by the sound limit and alert"><svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg><span>Band</span></label>
-                  <div class="select-shell audio-select-shell">
-                    <select id="sound-band" aria-label="Sound limit frequency band">
-                      <option value="full" selected>Full range</option>
-                      <option value="low">Low (20-250 Hz)</option>
-                      <option value="mid">Mid (250-2000 Hz)</option>
-                      <option value="high">High (2000-20000 Hz)</option>
-                      <option value="custom">Custom</option>
-                    </select>
-                    <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
-                  </div>
-                  <div id="sound-band-custom" class="band-custom" hidden>
-                    <input id="sound-band-low" type="number" min="20" max="20000" step="10" value="250" aria-label="Band low frequency in hertz">
-                    <span class="band-range-sep" aria-hidden="true">-</span>
-                    <input id="sound-band-high" type="number" min="20" max="20000" step="10" value="2000" aria-label="Band high frequency in hertz">
-                    <span class="band-range-unit">Hz</span>
+              <div id="audio-body" class="audio-body" hidden>
+                <div id="audio-meter" class="audio-meter" role="meter" aria-label="Preview audio level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60" aria-valuetext="Audio level -60 dBFS">
+                  <div class="audio-meter-track">
+                    <div id="audio-meter-zone" class="audio-meter-zone"></div>
+                    <div id="audio-bar" class="audio-bar"></div>
+                    <div id="audio-threshold-marker" class="audio-threshold-marker"></div>
                   </div>
                 </div>
+                <div class="audio-limit">
+                  <label for="sound-limit">Limit</label>
+                  <input id="sound-limit" type="range" min="-60" max="0" step="1" value="-12" aria-label="Sound alert limit in dBFS">
+                  <output id="sound-limit-value" for="sound-limit">-12 dB</output>
+                </div>
+                <div id="spectrum-wrap" class="spectrum-wrap">
+                  <canvas id="spectrum-canvas" class="spectrum-canvas" width="600" height="92" role="img" aria-label="Live audio frequency spectrum from 30 hertz to 20 kilohertz, with the active sound limit band highlighted">Live audio frequency spectrum from 30 hertz to 20 kilohertz.</canvas>
+                </div>
+                <div class="audio-controls">
+                  <div id="audio-denoise" class="audio-control-group audio-denoise">
+                    <label for="denoise-amount" class="audio-control-label" title="120 Hz hum filter + noise gate for browser preview audio only; does not change the camera stream"><svg class="icon" aria-hidden="true"><use href="#i-wave"></use></svg><span>Preview denoise</span></label>
+                    <input id="denoise-amount" type="range" min="0" max="100" step="1" value="0" aria-label="Preview denoise amount" aria-describedby="denoise-hint">
+                    <output id="denoise-value" for="denoise-amount">Off</output>
+                    <span id="denoise-hint" class="sr-only">Applies a 120 Hz high-pass hum filter and noise gate to browser preview audio only. Off bypasses both. The meter, spectrum and alert reflect the processed preview signal. Does not affect the camera or live stream audio.</span>
+                  </div>
+                  <div class="audio-control-group audio-band-control">
+                    <label for="sound-band" class="audio-control-label" title="Frequency band used by the sound limit and alert"><svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg><span>Band</span></label>
+                    <div class="select-shell audio-select-shell">
+                      <select id="sound-band" aria-label="Sound limit frequency band">
+                        <option value="full" selected>Full range</option>
+                        <option value="low">Low (20-250 Hz)</option>
+                        <option value="mid">Mid (250-2000 Hz)</option>
+                        <option value="high">High (2000-20000 Hz)</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                      <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                    </div>
+                    <div id="sound-band-custom" class="band-custom" hidden>
+                      <input id="sound-band-low" type="number" min="20" max="20000" step="10" value="250" aria-label="Band low frequency in hertz">
+                      <span class="band-range-sep" aria-hidden="true">-</span>
+                      <input id="sound-band-high" type="number" min="20" max="20000" step="10" value="2000" aria-label="Band high frequency in hertz">
+                      <span class="band-range-unit">Hz</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="audio-calibration-row">
+                  <button id="audio-calibrate-button" class="calibrate-btn" type="button" aria-label="Calibrate background noise floor (2.5 s)" title="Calibrate background noise floor (2.5 s)">
+                    <svg class="icon" aria-hidden="true"><use href="#i-target"></use></svg>
+                    <span id="audio-calibrate-label">Calibrate</span>
+                  </button>
+                  <span id="audio-calibration-result" class="audio-calibration-result" aria-live="polite">Calibrate in a quiet moment to tune the 120 Hz hum filter, gate and limit.</span>
+                </div>
               </div>
-            </div>
+            </section>
 
-            <div id="telemetry-strip" class="telemetry-strip" aria-label="Live telemetry">
-              <span class="telemetry-item" title="Playback latency behind live"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg><span class="telemetry-label">Latency</span><strong id="metric-latency" class="telemetry-value">—</strong></span>
-              <span class="telemetry-item" title="Playback bandwidth estimate"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span class="telemetry-label">Down</span><strong id="metric-playback" class="telemetry-value">—</strong></span>
-              <span class="telemetry-item" title="MediaMTX camera ingest bitrate"><svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg><span class="telemetry-label">Ingest</span><strong id="metric-ingest" class="telemetry-value">—</strong></span>
-              <span class="telemetry-item" title="Connected viewers"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg><span class="telemetry-label">Viewers</span><strong id="metric-viewers" class="telemetry-value">—</strong></span>
-              <span class="telemetry-item" title="Video resolution and codec"><svg class="icon" aria-hidden="true"><use href="#i-video"></use></svg><span class="telemetry-label">Video</span><strong id="metric-video" class="telemetry-value">—</strong></span>
-              <span class="telemetry-item" title="Decoded frame rate"><svg class="icon" aria-hidden="true"><use href="#i-gauge"></use></svg><span class="telemetry-label">FPS</span><strong id="metric-fps" class="telemetry-value">—</strong></span>
-              <span class="telemetry-item" title="Buffered playback ahead"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg><span class="telemetry-label">Buffer</span><strong id="metric-buffer" class="telemetry-value">—</strong></span>
-              <span class="telemetry-item" title="Dropped video frames and decode errors"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><span class="telemetry-label">Drops</span><strong id="metric-drops" class="telemetry-value">—</strong></span>
-              <span id="metric-source-item" class="telemetry-item" title="MediaMTX publisher source"><svg class="icon" aria-hidden="true"><use href="#i-signal"></use></svg><span class="telemetry-label">Source</span><strong id="metric-source" class="telemetry-value">N/A</strong></span>
+            <section id="stats-panel" class="stats-panel" data-expanded="false" aria-label="Stream stats">
+              <div class="stats-summary">
+                <span class="stats-title"><svg class="icon" aria-hidden="true"><use href="#i-gauge"></use></svg><span>Stats</span></span>
+                <span id="stats-summary-text" class="stats-summary-text"></span>
+                <button id="stats-toggle-button" class="icon-btn icon-btn-sm summary-toggle" type="button" aria-label="Expand stats" title="Expand stats" aria-expanded="false" aria-controls="telemetry-strip"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+              </div>
+              <div id="telemetry-strip" class="telemetry-strip" aria-label="Live telemetry" hidden>
+                <span class="telemetry-item" title="Playback latency behind live"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg><span class="telemetry-label">Latency</span><strong id="metric-latency" class="telemetry-value">—</strong></span>
+                <span class="telemetry-item" title="Playback bandwidth estimate"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span class="telemetry-label">Down</span><strong id="metric-playback" class="telemetry-value">—</strong></span>
+                <span class="telemetry-item" title="MediaMTX camera ingest bitrate"><svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg><span class="telemetry-label">Ingest</span><strong id="metric-ingest" class="telemetry-value">—</strong></span>
+                <span class="telemetry-item" title="Connected viewers"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg><span class="telemetry-label">Viewers</span><strong id="metric-viewers" class="telemetry-value">—</strong></span>
+                <span class="telemetry-item" title="Video resolution and codec"><svg class="icon" aria-hidden="true"><use href="#i-video"></use></svg><span class="telemetry-label">Video</span><strong id="metric-video" class="telemetry-value">—</strong></span>
+                <span class="telemetry-item" title="Decoded frame rate"><svg class="icon" aria-hidden="true"><use href="#i-gauge"></use></svg><span class="telemetry-label">FPS</span><strong id="metric-fps" class="telemetry-value">—</strong></span>
+                <span class="telemetry-item" title="Buffered playback ahead"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg><span class="telemetry-label">Buffer</span><strong id="metric-buffer" class="telemetry-value">—</strong></span>
+                <span class="telemetry-item" title="Dropped video frames and decode errors"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><span class="telemetry-label">Drops</span><strong id="metric-drops" class="telemetry-value">—</strong></span>
+                <span id="metric-source-item" class="telemetry-item" title="MediaMTX publisher source"><svg class="icon" aria-hidden="true"><use href="#i-signal"></use></svg><span class="telemetry-label">Source</span><strong id="metric-source" class="telemetry-value">N/A</strong></span>
+              </div>
+            </section>
+
+            <div id="resolved-url-strip" class="url-strip" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg>
+              <span id="resolved-url" class="url-value"></span>
+              <button id="copy-url-button" class="icon-btn icon-btn-sm" type="button" aria-label="Copy stream URL" title="Copy stream URL"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg></button>
             </div>
           </div>
 
@@ -335,37 +365,56 @@
               </div>
             </div>
           </form>
-
-          <div id="resolved-url-strip" class="url-strip" hidden>
-            <svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg>
-            <span id="resolved-url" class="url-value"></span>
-            <button id="copy-url-button" class="icon-btn icon-btn-sm" type="button" aria-label="Copy stream URL" title="Copy stream URL"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg></button>
-          </div>
-        </section>
-
-        <section class="settings-column" aria-labelledby="settings-title">
-          <div class="settings-head">
-            <div class="settings-title-group">
-              <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>
-              <h2 id="settings-title">Camera settings</h2>
-              <span id="settings-summary" class="count-badge" aria-live="polite"></span>
-            </div>
-            <label class="search-field" for="settings-search">
-              <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-              <input id="settings-search" type="search" placeholder="Filter settings" autocomplete="off">
-            </label>
-          </div>
-          <p id="missing-note" class="missing-note" hidden></p>
-          <section id="settings-root" class="settings-root" aria-live="polite">
-            <p class="loading-note">Loading camera settings…</p>
-          </section>
-        </section>
+        </div>
       </div>
     </main>
 
-    <footer class="footer">
-      <span>Runs on your local network</span>
-    </footer>
+    <section id="stream-progress" class="progress-panel" role="region" aria-label="Stream start progress" hidden>
+      <header class="progress-head">
+        <div class="progress-title-wrap">
+          <span class="progress-spinner" aria-hidden="true"><svg class="icon"><use href="#i-refresh"></use></svg></span>
+          <div class="progress-heading">
+            <h2 id="progress-title" class="progress-title">Starting stream</h2>
+            <p id="progress-step" class="progress-step" role="status" aria-live="polite">Requesting stream start…</p>
+          </div>
+        </div>
+        <div class="progress-meta">
+          <span id="progress-elapsed" class="progress-elapsed" aria-label="Elapsed time">0:00</span>
+          <button id="progress-hide-button" class="icon-btn icon-btn-sm" type="button" aria-label="Hide stream start progress" title="Hide stream start progress"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        </div>
+      </header>
+      <div class="progress-bar-track" aria-hidden="true"><div id="progress-bar" class="progress-bar"></div></div>
+      <div class="progress-log-wrap">
+        <ol id="progress-log" class="progress-log" aria-label="Connection steps"></ol>
+      </div>
+      <footer class="progress-foot">
+        <span id="progress-result" class="progress-result" role="status" aria-live="polite"></span>
+        <div class="progress-actions">
+          <button id="progress-retry-button" class="btn btn-primary progress-btn" type="button" aria-label="Retry stream start" title="Retry stream start" hidden><svg class="icon icon-sm" aria-hidden="true"><use href="#i-refresh"></use></svg><span>Retry</span></button>
+          <button id="progress-close-button" class="btn progress-btn" type="button" aria-label="Close stream start progress" title="Close stream start progress" hidden>Close</button>
+        </div>
+      </footer>
+    </section>
+
+    <div id="settings-backdrop" class="settings-backdrop" aria-hidden="true"></div>
+    <aside id="settings-drawer" class="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-hidden="true" inert>
+      <div class="drawer-head">
+        <div class="settings-title-group">
+          <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>
+          <h2 id="settings-title">Camera settings</h2>
+          <span id="settings-summary" class="count-badge" aria-live="polite"></span>
+        </div>
+        <button id="settings-close-button" class="icon-btn" type="button" aria-label="Close camera settings" title="Close camera settings"><svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      </div>
+      <label class="search-field" for="settings-search">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+        <input id="settings-search" type="search" placeholder="Filter settings" autocomplete="off">
+      </label>
+      <p id="missing-note" class="missing-note" hidden></p>
+      <section id="settings-root" class="settings-root" aria-live="polite">
+        <p class="loading-note">Loading camera settings…</p>
+      </section>
+    </aside>
   </div>
 
   <div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>

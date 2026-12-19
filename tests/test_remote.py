@@ -23,6 +23,17 @@ class FakeControl:
         self.start_result: dict[str, Any] = {'url': 'rtmp://local/live', 'camera': {'battery': 70}}
         self.stop_result: dict[str, Any] = {'camera': {'battery': 70}}
         self.capabilities_result: dict[str, Any] = {'protune': []}
+        self.progress_result: dict[str, Any] = {
+            'running': True,
+            'ok': None,
+            'url': None,
+            'started_at': 1.0,
+            'finished_at': None,
+            'elapsed_ms': 500,
+            'current_step': 'ready',
+            'current_message': 'Waiting for livestream ready',
+            'events': [],
+        }
 
     async def _run(self, method: str) -> None:
         delay = self.delays.get(method)
@@ -56,6 +67,11 @@ class FakeControl:
         self.calls.append(('start_stream', payload))
         await self._run('start_stream')
         return self.start_result
+
+    async def stream_progress(self) -> dict[str, Any]:
+        self.calls.append(('stream_progress',))
+        await self._run('stream_progress')
+        return self.progress_result
 
     async def stop_stream(self) -> dict[str, Any]:
         self.calls.append(('stop_stream',))
@@ -353,6 +369,26 @@ async def test_remote_maps_upstream_503_to_camera_unavailable() -> None:
         with pytest.raises(GoProError) as excinfo:
             await remote.status()
         assert not isinstance(excinfo.value, CameraUnavailable)
+    finally:
+        await downstream.stop()
+        await upstream.stop()
+
+
+@pytest.mark.asyncio
+async def test_remote_forwards_stream_progress() -> None:
+    upstream_control = FakeControl()
+    upstream = await start_server(upstream_control)
+    remote = RemoteControl(base_url(upstream))
+    downstream = await start_server(remote)
+    try:
+        assert await remote.stream_progress() == upstream_control.progress_result
+        async with (
+            aiohttp.ClientSession() as session,
+            session.get(f'{base_url(downstream)}/api/stream/progress') as response,
+        ):
+            assert response.status == 200
+            assert await response.json() == upstream_control.progress_result
+        assert upstream_control.calls == [('stream_progress',), ('stream_progress',)]
     finally:
         await downstream.stop()
         await upstream.stop()

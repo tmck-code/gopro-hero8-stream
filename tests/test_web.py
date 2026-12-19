@@ -73,10 +73,24 @@ class FakeStream:
         self.stopped = 0
         self.released = 0
         self.url = 'rtmp://127.0.0.1:1935/live/gopro'
+        self.progress: dict[str, Any] = {
+            'running': False,
+            'ok': None,
+            'url': None,
+            'started_at': None,
+            'finished_at': None,
+            'elapsed_ms': 0,
+            'current_step': None,
+            'current_message': None,
+            'events': [],
+        }
 
     async def start(self, options: StreamOptions) -> str:
         self.started.append(options)
         return self.url
+
+    def progress_snapshot(self) -> dict[str, Any]:
+        return dict(self.progress)
 
     async def stop(self) -> FakeSnapshot:
         self.stopped += 1
@@ -325,6 +339,17 @@ class FakeControl:
         self.start_result: dict[str, Any] = {'url': 'rtmp://local/live', 'camera': {'battery': 70}}
         self.stop_result: dict[str, Any] = {'camera': {'battery': 70}}
         self.capabilities_result: dict[str, Any] = {'protune': []}
+        self.progress_result: dict[str, Any] = {
+            'running': False,
+            'ok': None,
+            'url': None,
+            'started_at': None,
+            'finished_at': None,
+            'elapsed_ms': 0,
+            'current_step': None,
+            'current_message': None,
+            'events': [],
+        }
 
     def _check(self, method: str) -> None:
         error = self.errors.get(method)
@@ -354,6 +379,11 @@ class FakeControl:
         self.calls.append(('start_stream', payload))
         self._check('start_stream')
         return self.start_result
+
+    async def stream_progress(self) -> dict[str, Any]:
+        self.calls.append(('stream_progress',))
+        self._check('stream_progress')
+        return self.progress_result
 
     async def stop_stream(self) -> dict[str, Any]:
         self.calls.append(('stop_stream',))
@@ -889,3 +919,197 @@ async def test_camera_unavailable_maps_to_503_and_auth_runs_first() -> None:
         ) as response:
             assert response.status == 503
             assert await response.json() == {'error': message}
+
+
+@pytest.mark.asyncio
+async def test_service_stream_progress_does_not_wait_for_ble_lock() -> None:
+    service, _, stream = make_service()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocking_start(options: StreamOptions) -> str:
+        stream.started.append(options)
+        started.set()
+        await release.wait()
+        return stream.url
+
+    stream.start = blocking_start  # type: ignore[method-assign]
+    progress_payload = {
+        'running': True,
+        'ok': None,
+        'url': None,
+        'started_at': 100.0,
+        'finished_at': None,
+        'elapsed_ms': 1200,
+        'current_step': 'wifi',
+        'current_message': 'Joining Wi-Fi',
+        'events': [{'seq': 1, 'at': 100.0, 'elapsed_ms': 0, 'level': 'info', 'step': 'start', 'message': 'Starting'}],
+    }
+    stream.progress = progress_payload
+    start_task = asyncio.create_task(service.start_stream({}))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        progress = await asyncio.wait_for(service.stream_progress(), timeout=0.5)
+        assert progress == progress_payload
+        assert not start_task.done()
+    finally:
+        release.set()
+        result = await start_task
+    assert result['url'] == stream.url
+
+
+@pytest.mark.asyncio
+async def test_stream_progress_route_and_auth() -> None:
+    control = FakeControl()
+    control.progress_result = {
+        'running': True,
+        'ok': None,
+        'url': None,
+        'started_at': 100.0,
+        'finished_at': None,
+        'elapsed_ms': 700,
+        'current_step': 'configure',
+        'current_message': 'Configuring livestream',
+        'events': [
+            {'seq': 1, 'at': 100.0, 'elapsed_ms': 0, 'level': 'info', 'step': 'start', 'message': 'Starting'},
+        ],
+    }
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/api/stream/progress') as response:
+            assert response.status == 200
+            assert await response.json() == control.progress_result
+
+    control = FakeControl()
+    control.progress_result = {'running': False, 'ok': True, 'events': []}
+    async with running_server(control, auth_token='secret') as (_, base, session):
+        async with session.get(f'{base}/api/stream/progress') as response:
+            assert response.status == 401
+            assert await response.json() == {'error': 'unauthorized'}
+        async with session.get(
+            f'{base}/api/stream/progress',
+            headers={'Authorization': 'Bearer secret'},
+        ) as response:
+            assert response.status == 200
+            assert await response.json() == control.progress_result
+
+
+@pytest.mark.asyncio
+async def test_dashboard_fullscreen_player_drawer_collapsed_panels_and_progress() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/') as response:
+            html = await response.text()
+        for required_id in (
+            'settings-drawer',
+            'settings-backdrop',
+            'settings-toggle-button',
+            'settings-close-button',
+            'audio-panel-toggle',
+            'audio-body',
+            'stats-panel',
+            'stats-toggle-button',
+            'stream-progress',
+            'progress-title',
+            'progress-step',
+            'progress-elapsed',
+            'progress-bar',
+            'progress-log',
+            'progress-retry-button',
+            'progress-close-button',
+            'progress-hide-button',
+            'progress-open-button',
+        ):
+            assert f'id="{required_id}"' in html
+        assert 'id="settings-drawer" class="settings-drawer"' in html
+        assert 'aria-hidden="true" inert' in html
+        assert 'id="audio-body" class="audio-body" hidden' in html
+        assert 'id="telemetry-strip" class="telemetry-strip" aria-label="Live telemetry" hidden' in html
+        assert 'id="preview-play-button" class="preview-play-button" type="button" aria-label="Start stream"' in html
+        assert 'id="progress-step" class="progress-step" role="status" aria-live="polite"' in html
+
+        async with session.get(f'{base}/static/app.js') as response:
+            js = await response.text()
+        for needle in (
+            '/api/stream/progress',
+            'setSettingsDrawer',
+            'setAudioExpanded',
+            'setStatsExpanded',
+            'runStreamStart',
+            'startStreamFromUi',
+            'renderProgressPanel',
+            'beginStreamProgress',
+            'finishStreamProgress',
+            'settings-open',
+            'state.categoryOpen.get(category) === true',
+            'settings-backdrop',
+            'trapDrawerFocus',
+        ):
+            assert needle in js
+
+        async with session.get(f'{base}/static/style.css') as response:
+            css = await response.text()
+        for needle in (
+            'height: 100dvh',
+            'position: fixed',
+            'translateX(100%)',
+            '.settings-open .settings-drawer',
+            '.preview-play-button',
+            '.progress-panel',
+            '.settings-grid',
+            'grid-template-columns: repeat(2, minmax(0, 1fr))',
+        ):
+            assert needle in css
+
+
+@pytest.mark.asyncio
+async def test_dashboard_audio_hpf_raw_analyser_and_calibration_ui() -> None:
+    control = FakeControl()
+    async with running_server(control) as (_, base, session):
+        async with session.get(f'{base}/') as response:
+            html = await response.text()
+        for required_id in (
+            'audio-calibrate-button',
+            'audio-calibrate-label',
+            'audio-calibration-result',
+            'i-target',
+        ):
+            assert f'id="{required_id}"' in html
+        assert 'id="audio-calibrate-button" class="calibrate-btn" type="button"' in html
+        assert 'aria-label="Calibrate background noise floor (2.5 s)"' in html
+        assert '120 Hz hum filter + noise gate' in html
+        assert '120 Hz high-pass hum filter and noise gate' in html
+        assert 'aria-describedby="denoise-hint"' in html
+
+        async with session.get(f'{base}/static/app.js') as response:
+            js = await response.text()
+        for needle in (
+            'createBiquadFilter',
+            "'highpass'",
+            'highpass.frequency',
+            'rawAnalyser',
+            'rawGain',
+            'rawData',
+            'rawFreqData',
+            'audio-calibrate-button',
+            'gopro-noise-calibration',
+            'computeCalibration',
+            'computeCalibrationBandShares',
+            'medianValue',
+            'percentileValue',
+            'gateAmountFromThreshold',
+            'sampleCalibrationFrame',
+            'applyCalibrationResult',
+            'handleCalibrationClick',
+            'cancelCalibration',
+            '120 : 10',
+            'gopro-denoise',
+            'gopro-sound-band',
+            'gopro-sound-limit-db',
+        ):
+            assert needle in js
+
+        async with session.get(f'{base}/static/style.css') as response:
+            css = await response.text()
+        assert '.calibrate-btn' in css
+        assert '.audio-calibration-result' in css
+        assert '.audio-calibration-row' in css

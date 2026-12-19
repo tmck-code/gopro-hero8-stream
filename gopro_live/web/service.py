@@ -24,6 +24,8 @@ class Control(Protocol):
 
     async def start_stream(self, payload: dict[str, Any]) -> dict[str, Any]: ...
 
+    async def stream_progress(self) -> dict[str, Any]: ...
+
     async def stop_stream(self) -> dict[str, Any]: ...
 
     async def release(self) -> None: ...
@@ -154,6 +156,9 @@ class CameraWebService:
             url = await self.stream.start(options)
             snapshot = await self.camera.status_snapshot()
             return {'url': url, 'camera': snapshot.to_dict()}
+
+    async def stream_progress(self) -> dict[str, Any]:
+        return self.stream.progress_snapshot()
 
     async def stop_stream(self) -> dict[str, Any]:
         async with self._lock:

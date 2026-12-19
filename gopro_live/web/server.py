@@ -149,6 +149,7 @@ class WebServer:
         app.router.add_post('/api/settings/{key}', self._set_setting)
         app.router.add_put('/api/settings/{key}', self._set_setting)
         app.router.add_post('/api/stream/start', self._start_stream)
+        app.router.add_get('/api/stream/progress', self._stream_progress)
         app.router.add_post('/api/stream/stop', self._stop_stream)
         app.router.add_post('/api/stream/release', self._release)
         app.router.add_post('/api/camera/sleep', self._sleep)
@@ -260,6 +261,9 @@ class WebServer:
     async def _start_stream(self, request: web.Request) -> web.Response:
         body = await _json_body(request, empty_ok=True)
         return web.json_response(await self.control.start_stream(body))
+
+    async def _stream_progress(self, request: web.Request) -> web.Response:
+        return web.json_response(await self.control.stream_progress())
 
     async def _stop_stream(self, request: web.Request) -> web.Response:
         return web.json_response(await self.control.stop_stream())

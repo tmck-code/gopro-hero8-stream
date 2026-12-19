@@ -94,6 +94,9 @@ class RemoteControl:
     async def start_stream(self, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._request('POST', '/api/stream/start', json_body=payload or {})
 
+    async def stream_progress(self) -> dict[str, Any]:
+        return await self._request('GET', '/api/stream/progress')
+
     async def stop_stream(self) -> dict[str, Any]:
         return await self._request('POST', '/api/stream/stop', json_body={})
 

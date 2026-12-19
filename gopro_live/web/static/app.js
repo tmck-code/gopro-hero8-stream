@@ -9,6 +9,9 @@ const DENOISE_KEY = 'gopro-denoise';
 const SOUND_BAND_KEY = 'gopro-sound-band';
 const SOUND_BAND_LOW_KEY = 'gopro-sound-band-low';
 const SOUND_BAND_HIGH_KEY = 'gopro-sound-band-high';
+const CALIBRATION_KEY = 'gopro-noise-calibration';
+const CALIBRATION_FRAMES = 25;
+const CALIBRATION_INTERVAL_MS = 100;
 const BAND_PRESETS = {
   full: { low: 20, high: 20000, short: 'Full range', label: 'Full range (20-20000 Hz)' },
   low: { low: 20, high: 250, short: 'Low', label: 'Low (20-250 Hz)' },
@@ -32,6 +35,32 @@ const SHORT_NAMES = {
   'stream-window': 'Window',
   'stream-bitrate': 'Bitrate',
 };
+const CATEGORY_ICONS = {
+  'Exposure & colour': 'i-sun',
+  Video: 'i-video',
+  Livestream: 'i-signal',
+};
+const PROGRESS_STEPS = {
+  request: 0.05,
+  state: 0.1,
+  reset: 0.2,
+  wifi: 0.35,
+  video_mode: 0.45,
+  configure: 0.55,
+  ready: 0.75,
+  shutter: 0.85,
+  confirm: 0.95,
+  done: 1,
+  error: 1,
+};
+const FOCUSABLE_SELECTOR = [
+  'button:not([disabled])',
+  '[href]',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
 
 const ui = {};
 const mediaQuery = typeof window.matchMedia === 'function'
@@ -40,12 +69,34 @@ const mediaQuery = typeof window.matchMedia === 'function'
 
 const state = {
   settings: new Map(),
+  camera: null,
   streamBusy: false,
+  streamStarting: false,
+  connectionError: null,
+  lastStreamError: null,
   pollErrorShown: false,
+  statusPollInFlight: false,
   refreshBusy: false,
   resolvedUrl: '',
   filtering: false,
   categoryOpen: new Map(),
+  audioExpanded: false,
+  statsExpanded: false,
+  settingsOpen: false,
+  lastFocusBeforeDrawer: null,
+  progress: {
+    visible: false,
+    running: false,
+    data: null,
+    localStartedAt: 0,
+    pollTimer: null,
+    tickTimer: null,
+    pollInFlight: false,
+    pollFailed: false,
+    lastPayload: null,
+    lastError: null,
+    renderedKey: null,
+  },
   preview: {
     active: false,
     mode: null,
@@ -57,6 +108,15 @@ const state = {
   soundBand: 'full',
   soundBandLow: 250,
   soundBandHigh: 2000,
+  calibrationResult: null,
+  calibration: {
+    running: false,
+    timer: null,
+    frames: [],
+    freqPowerSum: null,
+    totalFrames: CALIBRATION_FRAMES,
+    previousResult: null,
+  },
   monitor: {
     available: false,
     online: false,
@@ -77,6 +137,11 @@ const state = {
 const audio = {
   ctx: null,
   source: null,
+  highpass: null,
+  rawAnalyser: null,
+  rawGain: null,
+  rawData: null,
+  rawFreqData: null,
   analyser: null,
   gain: null,
   data: null,
@@ -215,12 +280,23 @@ async function api(path, options = {}) {
     }
   }
   if (!response.ok) {
-    const message = data && data.error ? data.error : `Request failed (${response.status})`;
+    let message = data && data.error ? String(data.error) : `Request failed (${response.status})`;
+    if (message === 'internal error' || /^Request failed \(5\d\d\)$/.test(message)) {
+      message = 'Camera connection failed. Check the host bridge and try again.';
+    }
     const error = new Error(message);
     error.status = response.status;
     throw error;
   }
   return data;
+}
+
+function friendlyStreamError(message) {
+  const text = String(message || '').trim();
+  if (!text || text === 'internal error' || /^Request failed \(5\d\d\)$/.test(text)) {
+    return 'Camera connection failed. Check the host bridge and try again.';
+  }
+  return text;
 }
 
 function showToast(message, kind = 'error') {
@@ -258,42 +334,161 @@ function setConnection(mode) {
 }
 
 /* Live preview */
+function setPlayButtonVisible(visible, label) {
+  const button = byId('preview-play-button');
+  const text = byId('preview-play-label');
+  if (!button) return;
+  button.hidden = !visible;
+  if (label) {
+    button.setAttribute('aria-label', label);
+    button.setAttribute('title', label);
+    if (text) text.textContent = label;
+  }
+}
+
 function showPreviewOverlay(message, options = {}) {
   const overlay = byId('preview-overlay');
   const text = byId('preview-message');
   const link = byId('preview-link');
-  const playButton = byId('preview-play-button');
   if (!overlay || !text) return;
   text.textContent = message;
   overlay.hidden = false;
   overlay.classList.toggle('preview-overlay-error', Boolean(options.error));
   if (link) link.hidden = !options.link;
-  if (playButton) playButton.hidden = !options.play;
+  if (options.play !== undefined) {
+    setPlayButtonVisible(Boolean(options.play), options.playLabel || 'Start stream');
+  }
 }
 
 function hidePreviewOverlay() {
   const overlay = byId('preview-overlay');
-  const playButton = byId('preview-play-button');
   if (overlay) overlay.hidden = true;
-  if (playButton) playButton.hidden = true;
-}
-
-function setPlayButtonVisible(visible) {
-  const button = byId('preview-play-button');
-  if (button) button.hidden = !visible;
 }
 
 function showPlayBlocked() {
-  showPreviewOverlay('Click to start the live preview', { play: true });
+  showPreviewOverlay('Click to play the live preview', { play: true, playLabel: 'Play live preview' });
   setPreviewBadge('Paused', 'warn');
 }
 
+/* Slide-over settings and collapsed panels */
+function setSettingsDrawer(open, returnFocus = true) {
+  state.settingsOpen = Boolean(open);
+  const drawer = byId('settings-drawer');
+  const toggle = byId('settings-toggle-button');
+  if (!drawer) return;
+  if (state.settingsOpen) {
+    state.lastFocusBeforeDrawer = document.activeElement;
+    drawer.removeAttribute('inert');
+    drawer.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('settings-open');
+    if (toggle) toggle.setAttribute('aria-expanded', 'true');
+    window.setTimeout(() => {
+      if (!state.settingsOpen) return;
+      const search = byId('settings-search');
+      if (search) search.focus();
+      else {
+        const first = drawer.querySelector(FOCUSABLE_SELECTOR);
+        if (first) first.focus();
+      }
+    }, 40);
+  } else {
+    drawer.setAttribute('inert', '');
+    drawer.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('settings-open');
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    if (returnFocus) {
+      const previous = state.lastFocusBeforeDrawer;
+      const target = previous && previous !== document.body && document.contains(previous)
+        ? previous
+        : toggle;
+      if (target && typeof target.focus === 'function') target.focus();
+    }
+    state.lastFocusBeforeDrawer = null;
+  }
+}
+
+function trapDrawerFocus(event) {
+  if (!state.settingsOpen || event.key !== 'Tab') return;
+  const drawer = byId('settings-drawer');
+  if (!drawer) return;
+  const nodes = Array.from(drawer.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.disabled && el.getClientRects().length > 0,
+  );
+  if (!nodes.length) return;
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function setAudioExpanded(open) {
+  state.audioExpanded = Boolean(open);
+  const panel = byId('audio-panel');
+  const body = byId('audio-body');
+  const button = byId('audio-panel-toggle');
+  if (body) body.hidden = !state.audioExpanded;
+  if (panel) panel.dataset.expanded = String(state.audioExpanded);
+  if (button) {
+    const label = state.audioExpanded ? 'Collapse audio controls' : 'Expand audio controls';
+    button.setAttribute('aria-expanded', String(state.audioExpanded));
+    button.setAttribute('aria-label', label);
+    button.setAttribute('title', label);
+  }
+  if (state.audioExpanded) {
+    readSpectrumPalette();
+    drawSpectrumFrame(state.preview.active);
+    if (state.preview.active) startSpectrum();
+  } else {
+    stopSpectrum();
+  }
+}
+
+function setStatsExpanded(open) {
+  state.statsExpanded = Boolean(open);
+  const panel = byId('stats-panel');
+  const strip = byId('telemetry-strip');
+  const button = byId('stats-toggle-button');
+  if (strip) strip.hidden = !state.statsExpanded;
+  if (panel) panel.dataset.expanded = String(state.statsExpanded);
+  if (button) {
+    const label = state.statsExpanded ? 'Collapse stats' : 'Expand stats';
+    button.setAttribute('aria-expanded', String(state.statsExpanded));
+    button.setAttribute('aria-label', label);
+    button.setAttribute('title', label);
+  }
+}
+
 /* Live audio metering */
+function highpassFrequencyForAmount(amount) {
+  return clampDenoiseAmount(amount) > 0 ? 120 : 10;
+}
+
+function applyHighpassFrequency() {
+  if (!audio.highpass || !audio.ctx) return;
+  const target = highpassFrequencyForAmount(state.denoiseAmount);
+  const param = audio.highpass.frequency;
+  try {
+    if (audio.ctx.state === 'running' && typeof param.setTargetAtTime === 'function') {
+      param.setTargetAtTime(target, audio.ctx.currentTime, 0.03);
+    } else {
+      param.value = target;
+    }
+  } catch (err) {
+    param.value = target;
+  }
+}
+
 function ensureAudioGraph() {
   const video = byId('stream-video');
   if (!video) return null;
-  if (audio.ctx && audio.analyser) {
+  if (audio.ctx && audio.analyser && audio.highpass && audio.rawAnalyser) {
     video.muted = false;
+    applyHighpassFrequency();
     ensureDenoiseWorklet();
     return audio;
   }
@@ -308,30 +503,54 @@ function ensureAudioGraph() {
   try {
     const ctx = new Ctx();
     const source = ctx.createMediaElementSource(video);
+    const highpass = ctx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.Q.value = 0.707;
+    highpass.frequency.value = highpassFrequencyForAmount(state.denoiseAmount);
+    const rawAnalyser = ctx.createAnalyser();
+    rawAnalyser.fftSize = 2048;
+    rawAnalyser.smoothingTimeConstant = 0.3;
+    const rawGain = ctx.createGain();
+    rawGain.gain.value = 0;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
     analyser.smoothingTimeConstant = 0.75;
     const gain = ctx.createGain();
     gain.gain.value = audio.unmuted ? 1 : 0;
-    source.connect(analyser);
+    source.connect(rawAnalyser);
+    rawAnalyser.connect(rawGain);
+    rawGain.connect(ctx.destination);
+    source.connect(highpass);
+    highpass.connect(analyser);
     analyser.connect(gain);
     gain.connect(ctx.destination);
     audio.ctx = ctx;
     audio.source = source;
+    audio.highpass = highpass;
+    audio.rawAnalyser = rawAnalyser;
+    audio.rawGain = rawGain;
     audio.analyser = analyser;
     audio.gain = gain;
     audio.data = new Float32Array(analyser.fftSize);
     audio.freqData = new Float32Array(analyser.frequencyBinCount);
+    audio.rawData = new Float32Array(rawAnalyser.fftSize);
+    audio.rawFreqData = new Float32Array(rawAnalyser.frequencyBinCount);
     video.muted = false;
     ensureDenoiseWorklet();
     return audio;
   } catch (err) {
     audio.failed = true;
     audio.ctx = null;
+    audio.source = null;
+    audio.highpass = null;
+    audio.rawAnalyser = null;
+    audio.rawGain = null;
     audio.analyser = null;
     audio.gain = null;
     audio.data = null;
     audio.freqData = null;
+    audio.rawData = null;
+    audio.rawFreqData = null;
     markDenoiseUnavailable('Audio unavailable');
     video.muted = !audio.unmuted;
     return null;
@@ -390,6 +609,7 @@ function loadDenoiseAmount() {
 }
 
 function applyDenoiseParam() {
+  applyHighpassFrequency();
   if (!audio.denoiseParam || !audio.ctx) return;
   const target = clampDenoiseAmount(state.denoiseAmount);
   const param = audio.denoiseParam;
@@ -428,22 +648,23 @@ function ensureDenoiseWorklet() {
   audio.denoiseLoadPromise = (async () => {
     try {
       await audio.ctx.audioWorklet.addModule('/static/denoise-worklet.js');
-      if (!audio.ctx || !audio.source || !audio.analyser) return;
+      if (!audio.ctx || !audio.highpass || !audio.analyser) return;
+      const highpass = audio.highpass;
       const node = new window.AudioWorkletNode(audio.ctx, 'gopro-denoise');
       const amount = node.parameters.get('amount');
       if (amount) amount.value = clampDenoiseAmount(state.denoiseAmount);
-      audio.source.connect(node);
+      highpass.connect(node);
       node.connect(audio.analyser);
       try {
-        audio.source.disconnect(audio.analyser);
+        highpass.disconnect(audio.analyser);
       } catch (err) {
         try {
-          audio.source.disconnect(node);
+          highpass.disconnect(node);
         } catch (cleanupErr) {
           // node was not connected
         }
         try {
-          audio.source.connect(audio.analyser);
+          highpass.connect(audio.analyser);
         } catch (cleanupErr) {
           // raw path was still attached
         }
@@ -694,6 +915,303 @@ function computeBandLevelDb(meanSquare, freqs, sampleRate, fftSize, lowHz, highH
   return scaled > 0 ? 10 * Math.log10(scaled) : -Infinity;
 }
 
+/* Background calibration */
+function medianValue(values) {
+  if (!values || !values.length) return -90;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[middle];
+  return (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function percentileValue(values, percentile) {
+  if (!values || !values.length) return -90;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const clampedPercentile = Math.max(0, Math.min(100, Number(percentile) || 0));
+  const rank = (clampedPercentile / 100) * (sorted.length - 1);
+  const lower = Math.floor(rank);
+  const upper = Math.ceil(rank);
+  if (lower === upper) return sorted[lower];
+  const weight = rank - lower;
+  return sorted[lower] * (1 - weight) + sorted[upper] * weight;
+}
+
+function gateAmountFromThreshold(thresholdDb) {
+  const value = ((Number(thresholdDb) + 55) / 15) * 100;
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function computeCalibration(frames, shares = {}) {
+  const rmsValues = frames.map((frame) => frame.rmsDb).filter(Number.isFinite);
+  const peakValues = frames.map((frame) => frame.peakDb).filter(Number.isFinite);
+  if (!rmsValues.length) return null;
+  const floorDb = Math.round(medianValue(rmsValues) * 10) / 10;
+  const p95Peak = percentileValue(peakValues, 95);
+  const gateThresholdDb = Math.round(Math.max(-55, Math.min(-40, p95Peak + 2)) * 10) / 10;
+  const gateAmount = gateAmountFromThreshold(gateThresholdDb);
+  const limitDb = clampSoundLimit(floorDb + 10);
+  const p10 = percentileValue(rmsValues, 10);
+  const p90 = percentileValue(rmsValues, 90);
+  const spreadDb = Math.round((p90 - p10) * 10) / 10;
+  const noisy = spreadDb > 12;
+  const lowShare = Math.max(0, Math.min(100, Math.round(Number(shares.lowShare) || 0)));
+  const midShare = Math.max(0, Math.min(100, Math.round(Number(shares.midShare) || 0)));
+  const highShare = Math.max(0, Math.min(100, Math.round(Number(shares.highShare) || 0)));
+  return {
+    floorDb,
+    peakP95Db: Math.round(p95Peak * 10) / 10,
+    gateThresholdDb,
+    gateAmount,
+    limitDb,
+    lowShare,
+    humLowShare: lowShare,
+    midShare,
+    highShare,
+    spreadDb,
+    noisy,
+    sampledFrames: frames.length,
+    at: Date.now(),
+  };
+}
+
+function formatCalibrationSummary(result) {
+  if (!result) return 'Calibrate in a quiet moment to tune the 120 Hz hum filter, gate and limit.';
+  const lowShare = Number.isFinite(result.humLowShare) ? result.humLowShare : (result.lowShare || 0);
+  let text = `Noise floor ${Number(result.floorDb).toFixed(1)} dBFS, hum ${lowShare}% <120 Hz, `
+    + `gate ${result.gateAmount}%, limit ${result.limitDb} dBFS`;
+  if (result.noisy) text += ' — varied sample, retry while quiet';
+  return text;
+}
+
+function updateCalibrationResult(result) {
+  const el = byId('audio-calibration-result');
+  if (!el) return;
+  el.classList.remove('is-sampling');
+  el.classList.toggle('is-warn', Boolean(result && result.noisy));
+  el.textContent = formatCalibrationSummary(result);
+  if (result && Number.isFinite(Number(result.at))) {
+    el.title = `Last calibrated ${new Date(Number(result.at)).toLocaleString()}`;
+  } else {
+    el.title = '';
+  }
+}
+
+function loadCalibrationResult() {
+  try {
+    const raw = localStorage.getItem(CALIBRATION_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object') return null;
+    const floorDb = Number(data.floorDb);
+    if (!Number.isFinite(floorDb)) return null;
+    const lowShare = Number(data.humLowShare ?? data.lowShare ?? 0);
+    const gateAmount = Number(data.gateAmount ?? 0);
+    const limitDb = Number(data.limitDb);
+    if (!Number.isFinite(lowShare) || !Number.isFinite(gateAmount) || !Number.isFinite(limitDb)) return null;
+    return {
+      ...data,
+      floorDb,
+      humLowShare: Math.max(0, Math.min(100, Math.round(lowShare))),
+      lowShare: Math.max(0, Math.min(100, Math.round(Number(data.lowShare ?? lowShare)))),
+      gateAmount: Math.max(0, Math.min(100, Math.round(gateAmount))),
+      gateThresholdDb: Number.isFinite(Number(data.gateThresholdDb)) ? Number(data.gateThresholdDb) : -40,
+      limitDb: clampSoundLimit(limitDb),
+      sampledFrames: Number.isFinite(Number(data.sampledFrames)) ? Number(data.sampledFrames) : CALIBRATION_FRAMES,
+      noisy: Boolean(data.noisy),
+      at: Number.isFinite(Number(data.at)) ? Number(data.at) : Date.now(),
+    };
+  } catch (err) {
+    return null;
+  }
+}
+
+function saveCalibrationResult(result) {
+  try {
+    localStorage.setItem(CALIBRATION_KEY, JSON.stringify(result));
+  } catch (err) {
+    // ignore storage failures
+  }
+}
+
+function applyCalibrationResult(result) {
+  state.calibrationResult = result;
+  setDenoiseAmount(result.gateAmount / 100, true);
+  setSoundBand('full', true);
+  setSoundLimit(result.limitDb, true);
+  saveCalibrationResult(result);
+  updateCalibrationResult(result);
+}
+
+function setCalibrationSampling(running, remainingSeconds) {
+  state.calibration.running = running;
+  const button = byId('audio-calibrate-button');
+  const label = byId('audio-calibrate-label');
+  const resultEl = byId('audio-calibration-result');
+  if (button) {
+    button.disabled = running;
+    button.classList.toggle('is-sampling', running);
+  }
+  if (label) {
+    label.textContent = running ? `Sampling ${Math.max(0, remainingSeconds).toFixed(1)}s` : 'Calibrate';
+  }
+  if (resultEl) {
+    resultEl.classList.toggle('is-sampling', running);
+    if (running) {
+      resultEl.classList.remove('is-warn');
+      resultEl.textContent = `Sampling background for ${Math.max(0, remainingSeconds).toFixed(1)} s — keep the room quiet`;
+    }
+  }
+}
+
+function cancelCalibration(notify = false) {
+  if (state.calibration.timer !== null) {
+    window.clearInterval(state.calibration.timer);
+    state.calibration.timer = null;
+  }
+  const wasRunning = state.calibration.running;
+  state.calibration.running = false;
+  state.calibration.frames = [];
+  state.calibration.freqPowerSum = null;
+  setCalibrationSampling(false, 0);
+  updateCalibrationResult(state.calibrationResult);
+  if (wasRunning && notify) showToast('Calibration cancelled because preview audio stopped.', 'error');
+}
+
+function sampleCalibrationFrame() {
+  const analyser = audio.rawAnalyser;
+  const data = audio.rawData;
+  const freq = audio.rawFreqData;
+  if (!analyser || !data || !freq) return;
+  analyser.getFloatTimeDomainData(data);
+  analyser.getFloatFrequencyData(freq);
+  let sum = 0;
+  let peak = 0;
+  for (let i = 0; i < data.length; i += 1) {
+    const sample = data[i];
+    sum += sample * sample;
+    const magnitude = Math.abs(sample);
+    if (magnitude > peak) peak = magnitude;
+  }
+  const rms = Math.sqrt(sum / data.length);
+  const rmsDb = rms > 1e-9 ? Math.max(-90, Math.min(0, 20 * Math.log10(rms))) : -90;
+  const peakDb = peak > 1e-9 ? Math.max(-90, Math.min(0, 20 * Math.log10(peak))) : -90;
+  state.calibration.frames.push({ rmsDb, peakDb });
+  const powers = state.calibration.freqPowerSum;
+  if (powers) {
+    for (let i = 1; i < freq.length; i += 1) {
+      const db = freq[i];
+      if (!Number.isFinite(db)) continue;
+      const power = Math.pow(10, db / 10);
+      if (power > 0) powers[i] += power;
+    }
+  }
+}
+
+function computeCalibrationBandShares() {
+  const powers = state.calibration.freqPowerSum;
+  if (!powers || !audio.ctx || !audio.rawAnalyser) return { lowShare: 0, midShare: 0, highShare: 0 };
+  const sampleRate = audio.ctx.sampleRate || 48000;
+  const fftSize = audio.rawAnalyser.fftSize || 2048;
+  let total = 0;
+  let low = 0;
+  let mid = 0;
+  let high = 0;
+  for (let i = 1; i < powers.length; i += 1) {
+    const power = powers[i];
+    if (!(power > 0)) continue;
+    const frequency = (i * sampleRate) / fftSize;
+    if (frequency < 20 || frequency > 20000) continue;
+    total += power;
+    if (frequency < 120) low += power;
+    else if (frequency >= 250 && frequency <= 2000) mid += power;
+    else if (frequency >= 2000 && frequency <= 20000) high += power;
+  }
+  if (!(total > 0)) return { lowShare: 0, midShare: 0, highShare: 0 };
+  return {
+    lowShare: Math.round((low / total) * 100),
+    midShare: Math.round((mid / total) * 100),
+    highShare: Math.round((high / total) * 100),
+  };
+}
+
+function finishCalibration() {
+  if (state.calibration.timer !== null) {
+    window.clearInterval(state.calibration.timer);
+    state.calibration.timer = null;
+  }
+  state.calibration.running = false;
+  const frames = state.calibration.frames;
+  setCalibrationSampling(false, 0);
+  if (!frames.length) {
+    updateCalibrationResult(state.calibrationResult);
+    showToast('No audio samples captured. Try calibrating again.', 'error');
+    return;
+  }
+  const shares = computeCalibrationBandShares();
+  const result = computeCalibration(frames, shares);
+  if (!result) {
+    updateCalibrationResult(state.calibrationResult);
+    showToast('Could not compute a calibration from the captured audio.', 'error');
+    return;
+  }
+  applyCalibrationResult(result);
+  if (result.noisy) {
+    showToast(
+      `Background varied during capture — calibrated with caution; retry while quiet (floor ${result.floorDb.toFixed(1)} dBFS)`,
+      'error',
+    );
+  } else {
+    showToast(
+      `Calibrated: floor ${result.floorDb.toFixed(1)} dBFS, gate ${result.gateAmount}%, limit ${result.limitDb} dBFS`,
+      'success',
+    );
+  }
+  updateAudioMeter();
+}
+
+function handleCalibrationClick() {
+  if (state.calibration.running) return;
+  const video = byId('stream-video');
+  const graph = ensureAudioGraph();
+  if (
+    !state.preview.active
+    || !graph
+    || !audio.rawAnalyser
+    || !audio.ctx
+    || audio.ctx.state !== 'running'
+    || (video && video.paused)
+    || monitorAudioAvailability() === false
+  ) {
+    showToast('Preview audio is not active. Start the preview first, then calibrate.', 'error');
+    return;
+  }
+  state.calibration.frames = [];
+  state.calibration.freqPowerSum = new Float64Array(audio.rawAnalyser.frequencyBinCount);
+  state.calibration.running = true;
+  const total = CALIBRATION_FRAMES;
+  let samples = 0;
+  setCalibrationSampling(true, (total * CALIBRATION_INTERVAL_MS) / 1000);
+  state.calibration.timer = window.setInterval(() => {
+    if (
+      !state.preview.active
+      || !audio.rawAnalyser
+      || !audio.rawData
+      || !audio.rawFreqData
+      || !audio.ctx
+      || audio.ctx.state !== 'running'
+    ) {
+      cancelCalibration(true);
+      return;
+    }
+    sampleCalibrationFrame();
+    samples += 1;
+    const remaining = Math.max(0, ((total - samples) * CALIBRATION_INTERVAL_MS) / 1000);
+    if (remaining <= 0) finishCalibration();
+    else setCalibrationSampling(true, remaining);
+  }, CALIBRATION_INTERVAL_MS);
+}
+
 function readSpectrumPalette() {
   if (typeof window.getComputedStyle !== 'function') return;
   const styles = window.getComputedStyle(document.documentElement);
@@ -740,6 +1258,7 @@ function ensureSpectrumCanvasSize() {
 }
 
 function drawSpectrumFrame(live) {
+  if (!state.audioExpanded) return;
   const sized = ensureSpectrumCanvasSize();
   if (!sized) return;
   const { context, width, height } = sized;
@@ -842,10 +1361,10 @@ function drawSpectrumFrame(live) {
 }
 
 function startSpectrum() {
-  if (spectrum.raf !== null) return;
+  if (spectrum.raf !== null || !state.audioExpanded) return;
   const tick = () => {
     spectrum.raf = null;
-    if (!state.preview.active || document.hidden) return;
+    if (!state.preview.active || !state.audioExpanded || document.hidden) return;
     drawSpectrumFrame(true);
     spectrum.raf = window.requestAnimationFrame(tick);
   };
@@ -857,7 +1376,7 @@ function stopSpectrum() {
     window.cancelAnimationFrame(spectrum.raf);
     spectrum.raf = null;
   }
-  drawSpectrumFrame(false);
+  if (state.audioExpanded) drawSpectrumFrame(false);
 }
 
 function monitorAudioAvailability() {
@@ -1318,6 +1837,10 @@ function updateTelemetry() {
     sourceItem.classList.toggle('is-live', sourceState === 'live');
     sourceItem.classList.toggle('is-offline', sourceState === 'offline');
   }
+  const summaryParts = [];
+  if (latencyText !== '—') summaryParts.push(`Latency ${latencyText}`);
+  if (playbackText !== '—') summaryParts.push(`Down ${playbackText}`);
+  setText('stats-summary-text', summaryParts.join(', '));
 }
 
 function attemptVideoPlay() {
@@ -1341,11 +1864,22 @@ function attemptVideoPlay() {
 }
 
 function handlePlayPreview() {
+  if (state.streamBusy) return;
+  const camera = state.camera || {};
+  const streaming = Boolean(camera.livestream && camera.livestream.streaming);
   const video = byId('stream-video');
-  if (!video) return;
-  resumeAudio();
-  setPlayButtonVisible(false);
-  attemptVideoPlay();
+  if (streaming) {
+    if (!state.preview.active) {
+      startPreview();
+      return;
+    }
+    if (!video) return;
+    resumeAudio();
+    setPlayButtonVisible(false);
+    attemptVideoPlay();
+    return;
+  }
+  startStreamFromUi();
 }
 
 function setPreviewBadge(text, kind) {
@@ -1361,6 +1895,7 @@ function setPreviewBadge(text, kind) {
 
 function destroyPreview() {
   const preview = state.preview;
+  cancelCalibration();
   stopAudioMeter();
   cancelFrameCounter();
   resetAudioUI();
@@ -1403,21 +1938,21 @@ function handleHlsFatalError(hls, data) {
   if (preview.recover < 1) {
     if (data && data.type === errorTypes.MEDIA_ERROR) {
       preview.recover += 1;
-      showPreviewOverlay('Recovering live preview…');
+      showPreviewOverlay('Recovering live preview…', { play: false });
       setPreviewBadge('Connecting…', 'warn');
       hls.recoverMediaError();
       return;
     }
     if (data && data.type === errorTypes.NETWORK_ERROR) {
       preview.recover += 1;
-      showPreviewOverlay('Reconnecting to live preview…');
+      showPreviewOverlay('Reconnecting to live preview…', { play: false });
       setPreviewBadge('Connecting…', 'warn');
       hls.startLoad();
       return;
     }
   }
   const detail = data && data.details ? ` (${data.details})` : '';
-  showPreviewOverlay(`Live preview failed to load${detail}`, { error: true, link: true });
+  showPreviewOverlay(`Live preview failed to load${detail}`, { error: true, link: true, play: false });
   setPreviewBadge('Error', 'error');
 }
 
@@ -1431,7 +1966,7 @@ function startPreview() {
   preview.hls = null;
   preview.recover = 0;
   setPreviewBadge('Connecting…', 'warn');
-  showPreviewOverlay('Connecting to live preview…');
+  showPreviewOverlay('Connecting to live preview…', { play: false });
   ensureAudioGraph();
   startAudioMeter();
   startSpectrum();
@@ -1468,7 +2003,7 @@ function startPreview() {
       cancelFrameCounter();
       stopSpectrum();
       setPreviewBadge('Error', 'error');
-      showPreviewOverlay('Live preview failed to load', { error: true, link: true });
+      showPreviewOverlay('Live preview failed to load', { error: true, link: true, play: false });
       updateTelemetry();
     }
     return;
@@ -1490,7 +2025,7 @@ function startPreview() {
   stopSpectrum();
   setAudioStateText('unavailable', 'Unavailable');
   setPreviewBadge('Unsupported', 'error');
-  showPreviewOverlay('HLS preview is not supported in this browser', { error: true, link: true });
+  showPreviewOverlay('HLS preview is not supported in this browser', { error: true, link: true, play: false });
 }
 
 async function pollMonitor() {
@@ -1533,17 +2068,29 @@ function updatePreview(camera) {
     return;
   }
   if (preview.active) destroyPreview();
+  if (state.streamStarting) {
+    setPreviewBadge('Starting…', 'warn');
+    showPreviewOverlay('Starting stream…', { play: false });
+    return;
+  }
   if (livestream.failed) {
+    const message = livestream.description || 'Livestream failed';
     setPreviewBadge(livestream.state_name || 'Failed', 'error');
-    showPreviewOverlay(livestream.description || 'Livestream failed', { error: true });
+    showPreviewOverlay(message, { error: true, play: true, playLabel: 'Retry stream start' });
+    return;
+  }
+  setPreviewBadge('Offline', 'muted');
+  const errorMessage = state.lastStreamError || state.connectionError;
+  if (errorMessage) {
+    showPreviewOverlay(friendlyStreamError(errorMessage), { error: true, play: true, playLabel: 'Retry stream start' });
   } else {
-    setPreviewBadge('Offline', 'muted');
-    showPreviewOverlay('Start the stream to see the live preview');
+    showPreviewOverlay('Stream is off', { play: true, playLabel: 'Start stream' });
   }
 }
 
 function renderCamera(camera) {
   const cam = camera || {};
+  state.camera = camera || null;
   const battery = typeof cam.battery === 'number' ? cam.battery : -1;
   setText('battery-value', battery >= 0 ? `${battery}%` : '—');
 
@@ -1668,6 +2215,12 @@ function buildSettingRow(setting) {
   return row;
 }
 
+function setCategoryDetailsOpen(details, open) {
+  if (details.open === open) return;
+  details.dataset.programmatic = '1';
+  details.open = open;
+}
+
 function filterSettings(query) {
   const q = String(query || '').trim().toLowerCase();
   state.filtering = Boolean(q);
@@ -1691,11 +2244,9 @@ function filterSettings(query) {
   for (const category of categories) {
     if (category.hidden) continue;
     if (q) {
-      category.open = true;
+      setCategoryDetailsOpen(category, true);
     } else {
-      category.open = state.categoryOpen.has(category.dataset.category)
-        ? state.categoryOpen.get(category.dataset.category)
-        : true;
+      setCategoryDetailsOpen(category, state.categoryOpen.get(category.dataset.category) === true);
     }
   }
   const empty = byId('settings-empty');
@@ -1735,14 +2286,22 @@ function renderSettings(settings, missing) {
     const details = document.createElement('details');
     details.className = 'category';
     details.dataset.category = category;
-    details.open = state.categoryOpen.has(category) ? state.categoryOpen.get(category) : true;
+    details.open = state.categoryOpen.get(category) === true;
     details.addEventListener('toggle', () => {
+      if (details.dataset.programmatic === '1') {
+        details.dataset.programmatic = '0';
+        return;
+      }
       if (state.filtering) return;
       state.categoryOpen.set(category, details.open);
     });
 
     const summary = document.createElement('summary');
     summary.className = 'category-summary';
+    const icon = document.createElement('span');
+    icon.className = 'category-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.appendChild(makeIcon(CATEGORY_ICONS[category] || 'i-sliders'));
     const title = document.createElement('span');
     title.className = 'category-name';
     title.textContent = category;
@@ -1757,7 +2316,7 @@ function renderSettings(settings, missing) {
     chevron.className = 'category-chevron';
     chevron.setAttribute('aria-hidden', 'true');
     chevron.appendChild(makeIcon('i-chevron-down'));
-    summary.append(title, glance, count, chevron);
+    summary.append(icon, title, glance, count, chevron);
 
     const grid = document.createElement('div');
     grid.className = 'settings-grid';
@@ -1853,33 +2412,49 @@ async function saveSetting(setting, control, row, status, newValue) {
   control.disabled = false;
 }
 
+function refreshErrorOverlay() {
+  const livestream = state.camera && state.camera.livestream;
+  if (livestream && livestream.streaming) return;
+  if (state.camera) renderCamera(state.camera);
+  else updatePreview({});
+}
+
 async function loadState() {
   setConnection('loading');
   try {
     const data = await api('/api/state');
     state.pollErrorShown = false;
+    state.connectionError = null;
     setConnection('online');
     renderCamera(data.camera);
     renderSettings(data.settings || [], data.missing || []);
   } catch (err) {
+    state.connectionError = err.message;
     setConnection('offline');
     showToast(err.message, 'error');
+    refreshErrorOverlay();
   }
 }
 
 async function pollStatus() {
-  if (document.hidden) return;
+  if (document.hidden || state.statusPollInFlight) return;
+  state.statusPollInFlight = true;
   try {
     const data = await api('/api/status');
     state.pollErrorShown = false;
+    state.connectionError = null;
     setConnection('online');
     renderCamera(data.camera);
   } catch (err) {
+    state.connectionError = err.message;
     setConnection('offline');
     if (!state.pollErrorShown) {
       state.pollErrorShown = true;
       showToast(err.message, 'error');
     }
+    refreshErrorOverlay();
+  } finally {
+    state.statusPollInFlight = false;
   }
 }
 
@@ -1944,11 +2519,272 @@ function setStreamOptionsOpen(open) {
   }
 }
 
-async function handleStartStream(event) {
-  event.preventDefault();
-  if (state.streamBusy) return;
+/* Stream start progress */
+function formatElapsed(ms) {
+  const totalSeconds = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function formatEventDelta(ms) {
+  const value = Math.max(0, Number(ms) || 0);
+  if (value < 1000) return `+${Math.round(value)}ms`;
+  const seconds = value / 1000;
+  return `+${seconds >= 10 ? seconds.toFixed(0) : seconds.toFixed(1)}s`;
+}
+
+function progressElapsedMs() {
+  const data = state.progress.data;
+  const local = state.progress.localStartedAt ? Math.max(0, Date.now() - state.progress.localStartedAt) : 0;
+  if (data && Number.isFinite(data.elapsed_ms)) {
+    return state.progress.running ? Math.max(data.elapsed_ms, local) : data.elapsed_ms;
+  }
+  return local;
+}
+
+function updateProgressChip(elapsedText) {
+  const chip = byId('progress-open-button');
+  const text = byId('progress-chip-text');
+  if (!chip) return;
+  const show = state.progress.running && !state.progress.visible;
+  chip.hidden = !show;
+  if (text && elapsedText) text.textContent = `Starting ${elapsedText}`;
+}
+
+function showProgressPanel() {
+  state.progress.visible = true;
+  const panel = byId('stream-progress');
+  if (panel) panel.hidden = false;
+  renderProgressPanel();
+}
+
+function hideProgressPanel() {
+  state.progress.visible = false;
+  const panel = byId('stream-progress');
+  if (panel) panel.hidden = true;
+  updateProgressChip(formatElapsed(progressElapsedMs()));
+}
+
+function renderProgressPanel() {
+  const panel = byId('stream-progress');
+  if (!panel) return;
+  const running = Boolean(state.progress.running);
+  const data = state.progress.data;
+  const events = data && Array.isArray(data.events) ? data.events : [];
+  const errorMessage = state.progress.lastError;
+  const failed = Boolean(errorMessage);
+  const succeeded = !running && !failed && Boolean(data && data.ok === true);
+  panel.classList.toggle('is-running', running && !failed);
+  panel.classList.toggle('is-ok', succeeded);
+  panel.classList.toggle('is-error', failed);
+
+  const titleEl = byId('progress-title');
+  const stepEl = byId('progress-step');
+  const elapsedEl = byId('progress-elapsed');
+  const bar = byId('progress-bar');
+  const resultEl = byId('progress-result');
+  const retryButton = byId('progress-retry-button');
+  const closeButton = byId('progress-close-button');
+  const hideButton = byId('progress-hide-button');
+
+  let stepText;
+  if (failed) stepText = friendlyStreamError(errorMessage);
+  else if (succeeded) stepText = 'Live preview is ready';
+  else if (data && (data.current_message || data.current_step)) {
+    stepText = data.current_message || String(data.current_step);
+  } else stepText = 'Starting stream…';
+
+  const titleText = failed ? 'Stream failed' : (succeeded ? 'Stream started' : 'Starting stream');
+  if (titleEl && titleEl.textContent !== titleText) titleEl.textContent = titleText;
+  if (stepEl && stepEl.textContent !== stepText) stepEl.textContent = stepText;
+
+  const elapsedMs = progressElapsedMs();
+  const elapsedText = formatElapsed(elapsedMs);
+  if (elapsedEl && elapsedEl.textContent !== elapsedText) elapsedEl.textContent = elapsedText;
+
+  let fraction = 0.05;
+  if (failed || succeeded) {
+    fraction = 1;
+  } else if (running) {
+    const steps = events.map((ev) => ev && ev.step).filter(Boolean);
+    if (data && data.current_step) steps.push(data.current_step);
+    for (const step of steps) {
+      if (PROGRESS_STEPS[step] !== undefined) fraction = Math.max(fraction, PROGRESS_STEPS[step]);
+    }
+    if (data && Number.isFinite(data.elapsed_ms)) {
+      fraction = Math.max(fraction, Math.min(0.92, 0.05 + (data.elapsed_ms / 45000) * 0.6));
+    }
+  }
+  if (bar) bar.style.width = `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+
+  const list = byId('progress-log');
+  if (list) {
+    const key = events
+      .map((ev) => `${ev.seq ?? ''}:${ev.level ?? ''}:${ev.step ?? ''}:${ev.message ?? ''}:${ev.elapsed_ms ?? ''}`)
+      .join('|');
+    if (key !== state.progress.renderedKey) {
+      state.progress.renderedKey = key;
+      list.replaceChildren();
+      if (!events.length) {
+        const li = document.createElement('li');
+        li.className = 'progress-event level-info';
+        const message = document.createElement('span');
+        message.className = 'event-message';
+        message.style.gridColumn = '1 / -1';
+        message.textContent = running ? 'Waiting for progress updates…' : 'No progress events recorded.';
+        li.appendChild(message);
+        list.appendChild(li);
+      } else {
+        for (const ev of events) {
+          const li = document.createElement('li');
+          li.className = `progress-event level-${ev.level || 'info'}`;
+          const time = document.createElement('span');
+          time.className = 'event-time';
+          const ms = Number(ev.elapsed_ms) || 0;
+          time.textContent = formatEventDelta(ms);
+          time.title = `${ms} ms`;
+          const dot = document.createElement('span');
+          dot.className = 'event-dot';
+          dot.setAttribute('aria-hidden', 'true');
+          const step = document.createElement('span');
+          step.className = 'event-step';
+          step.textContent = String(ev.step || '').replace(/_/g, ' ');
+          const message = document.createElement('span');
+          message.className = 'event-message';
+          message.textContent = ev.message || '';
+          li.append(time, dot, step, message);
+          list.appendChild(li);
+        }
+        list.scrollTop = list.scrollHeight;
+        const wrap = list.parentElement;
+        if (wrap) wrap.scrollTop = wrap.scrollHeight;
+      }
+    }
+  }
+
+  let resultText = '';
+  if (failed) resultText = 'Check the camera and bridge connection, then retry.';
+  else if (succeeded) {
+    const url = (data && data.url) || state.resolvedUrl || '';
+    resultText = url ? `Streaming to ${url}` : 'Stream started';
+  }
+  if (resultEl && resultEl.textContent !== resultText) resultEl.textContent = resultText;
+  if (retryButton) retryButton.hidden = !failed;
+  if (closeButton) closeButton.hidden = running && !failed ? true : false;
+  if (hideButton) hideButton.hidden = !(running && !failed);
+  updateProgressChip(elapsedText);
+}
+
+function startProgressPolling() {
+  stopProgressPolling();
+  pollProgress();
+  state.progress.pollTimer = window.setInterval(pollProgress, 300);
+}
+
+function stopProgressPolling() {
+  if (state.progress.pollTimer !== null) {
+    window.clearInterval(state.progress.pollTimer);
+    state.progress.pollTimer = null;
+  }
+}
+
+function startProgressTicker() {
+  stopProgressTicker();
+  state.progress.tickTimer = window.setInterval(() => {
+    if (state.progress.visible) renderProgressPanel();
+    else updateProgressChip(formatElapsed(progressElapsedMs()));
+  }, 200);
+}
+
+function stopProgressTicker() {
+  if (state.progress.tickTimer !== null) {
+    window.clearInterval(state.progress.tickTimer);
+    state.progress.tickTimer = null;
+  }
+}
+
+async function pollProgress() {
+  if (state.progress.pollInFlight) return;
+  state.progress.pollInFlight = true;
+  try {
+    const data = await api('/api/stream/progress');
+    if (data && typeof data === 'object') {
+      state.progress.data = data;
+      state.progress.pollFailed = false;
+    }
+  } catch (err) {
+    state.progress.pollFailed = true;
+  } finally {
+    state.progress.pollInFlight = false;
+  }
+  if (state.progress.visible) renderProgressPanel();
+  else updateProgressChip(formatElapsed(progressElapsedMs()));
+}
+
+function beginStreamProgress(payload) {
+  stopProgressPolling();
+  stopProgressTicker();
+  state.progress.data = null;
+  state.progress.running = true;
+  state.progress.localStartedAt = Date.now();
+  state.progress.lastError = null;
+  state.progress.lastPayload = payload;
+  state.progress.pollFailed = false;
+  state.progress.renderedKey = null;
+  state.progress.visible = true;
+  const panel = byId('stream-progress');
+  if (panel) panel.hidden = false;
+  renderProgressPanel();
+  startProgressPolling();
+  startProgressTicker();
+}
+
+async function waitForProgressSettled() {
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline) {
+    const data = state.progress.data;
+    if (data && data.running === false) return;
+    if (state.progress.pollFailed && !data) return;
+    await new Promise((resolve) => window.setTimeout(resolve, 120));
+  }
+}
+
+function finishStreamProgress(ok, options = {}) {
+  state.progress.running = false;
+  stopProgressPolling();
+  stopProgressTicker();
+  const now = Date.now();
+  const previous = state.progress.data;
+  const elapsed = previous && Number.isFinite(previous.elapsed_ms)
+    ? previous.elapsed_ms
+    : Math.max(0, now - state.progress.localStartedAt);
+  const existingEvents = previous && Array.isArray(previous.events) ? previous.events : [];
+  const url = options.url || (previous && previous.url) || state.resolvedUrl || null;
+  state.progress.data = {
+    ...(previous || {}),
+    running: false,
+    ok: Boolean(ok),
+    url,
+    started_at: (previous && previous.started_at) || state.progress.localStartedAt / 1000,
+    finished_at: (previous && previous.finished_at) || now / 1000,
+    elapsed_ms: elapsed,
+    current_step: ok ? 'done' : 'error',
+    current_message: ok ? 'Streaming' : (options.error || 'Stream failed'),
+    events: existingEvents,
+  };
+  state.progress.lastError = ok ? null : friendlyStreamError(options.error || 'Stream failed');
+  state.progress.visible = true;
+  const panel = byId('stream-progress');
+  if (panel) panel.hidden = false;
+  renderProgressPanel();
+  updateProgressChip(formatElapsed(elapsed));
+}
+
+/* Stream start flow */
+function buildStreamPayload() {
   const form = byId('start-form');
-  if (!form) return;
+  if (!form) return null;
   const payload = {
     resolution: form.elements.resolution.value,
     encode: Boolean(form.elements.encode.checked),
@@ -1970,24 +2806,64 @@ async function handleStartStream(event) {
     const value = Number(raw);
     if (!raw || !Number.isInteger(value) || value < 0) {
       showToast(`${key.replace('_', ' ')} must be a non-negative integer`, 'error');
-      return;
+      return null;
     }
     payload[key] = value;
   }
+  return payload;
+}
 
+async function startStreamFromUi() {
+  if (state.streamBusy) return;
+  const payload = buildStreamPayload();
+  if (!payload) return;
+  await runStreamStart(payload);
+}
+
+async function runStreamStart(payload) {
+  if (state.streamBusy) return;
+  state.streamBusy = true;
+  state.streamStarting = true;
+  state.lastStreamError = null;
   setStreamBusy(true);
+  if (state.camera) updatePreview(state.camera);
+  beginStreamProgress(payload);
+  let result = null;
+  let failure = null;
   try {
-    const data = await api('/api/stream/start', { method: 'POST', body: payload });
-    if (data && data.camera) renderCamera(data.camera);
-    if (data && data.url) showResolvedUrl(data.url);
-    setStreamOptionsOpen(false);
-    pollMonitor();
-    showToast(data && data.url ? `Streaming to ${data.url}` : 'Stream started', 'success');
+    result = await api('/api/stream/start', { method: 'POST', body: payload });
   } catch (err) {
-    showToast(err.message, 'error');
-  } finally {
-    setStreamBusy(false);
+    failure = err;
   }
+  try {
+    if (failure) {
+      await waitForProgressSettled();
+      const message = friendlyStreamError(failure.message);
+      state.lastStreamError = message;
+      finishStreamProgress(false, { error: message });
+      showToast(message, 'error');
+    } else {
+      await waitForProgressSettled();
+      const url = result && result.url ? result.url : state.resolvedUrl;
+      if (result && result.camera) renderCamera(result.camera);
+      if (url) showResolvedUrl(url);
+      state.lastStreamError = null;
+      setStreamOptionsOpen(false);
+      finishStreamProgress(true, { url });
+      pollMonitor();
+      showToast(url ? `Streaming to ${url}` : 'Stream started', 'success');
+    }
+  } finally {
+    state.streamStarting = false;
+    state.streamBusy = false;
+    setStreamBusy(false);
+    updatePreview(state.camera || {});
+  }
+}
+
+async function handleStartStream(event) {
+  event.preventDefault();
+  await startStreamFromUi();
 }
 
 async function handleStopStream() {
@@ -2055,6 +2931,8 @@ function init() {
   setDenoiseAmount(loadDenoiseAmount(), false);
   loadSoundBandState();
   updateBandUI(true);
+  state.calibrationResult = loadCalibrationResult();
+  updateCalibrationResult(state.calibrationResult);
   const SupportCtx = window.AudioContext || window.webkitAudioContext;
   if (!SupportCtx || typeof window.AudioWorkletNode !== 'function' || !('audioWorklet' in SupportCtx.prototype)) {
     markDenoiseUnavailable('AudioWorklet not supported');
@@ -2064,7 +2942,8 @@ function init() {
   resetAudioUI();
   updateAudioToggleButton();
   readSpectrumPalette();
-  drawSpectrumFrame(false);
+  setAudioExpanded(false);
+  setStatsExpanded(false);
   const soundSlider = byId('sound-limit');
   if (soundSlider) {
     soundSlider.addEventListener('input', () => setSoundLimit(soundSlider.value, true));
@@ -2073,6 +2952,8 @@ function init() {
   if (denoiseSlider) {
     denoiseSlider.addEventListener('input', () => setDenoiseAmount(Number(denoiseSlider.value) / 100, true));
   }
+  const calibrateButton = byId('audio-calibrate-button');
+  if (calibrateButton) calibrateButton.addEventListener('click', handleCalibrationClick);
   const bandSelect = byId('sound-band');
   if (bandSelect) {
     bandSelect.addEventListener('change', () => setSoundBand(bandSelect.value, true));
@@ -2097,6 +2978,29 @@ function init() {
   if (audioToggle) audioToggle.addEventListener('click', handleAudioToggle);
   const playPreviewButton = byId('preview-play-button');
   if (playPreviewButton) playPreviewButton.addEventListener('click', handlePlayPreview);
+  const audioPanelToggle = byId('audio-panel-toggle');
+  if (audioPanelToggle) audioPanelToggle.addEventListener('click', () => setAudioExpanded(!state.audioExpanded));
+  const statsToggle = byId('stats-toggle-button');
+  if (statsToggle) statsToggle.addEventListener('click', () => setStatsExpanded(!state.statsExpanded));
+  const settingsToggle = byId('settings-toggle-button');
+  if (settingsToggle) settingsToggle.addEventListener('click', () => setSettingsDrawer(!state.settingsOpen));
+  const settingsClose = byId('settings-close-button');
+  if (settingsClose) settingsClose.addEventListener('click', () => setSettingsDrawer(false));
+  const settingsBackdrop = byId('settings-backdrop');
+  if (settingsBackdrop) settingsBackdrop.addEventListener('click', () => setSettingsDrawer(false));
+  const progressHide = byId('progress-hide-button');
+  if (progressHide) progressHide.addEventListener('click', hideProgressPanel);
+  const progressClose = byId('progress-close-button');
+  if (progressClose) progressClose.addEventListener('click', hideProgressPanel);
+  const progressOpen = byId('progress-open-button');
+  if (progressOpen) progressOpen.addEventListener('click', showProgressPanel);
+  const progressRetry = byId('progress-retry-button');
+  if (progressRetry) {
+    progressRetry.addEventListener('click', () => {
+      const payload = state.progress.lastPayload || buildStreamPayload();
+      if (payload) runStreamStart(payload);
+    });
+  }
 
   const video = byId('stream-video');
   if (video) {
@@ -2157,7 +3061,16 @@ function init() {
   }
   document.addEventListener('keydown', (event) => {
     if (state.preview.active) resumeAudio();
+    if (event.key === 'Tab') {
+      trapDrawerFocus(event);
+      return;
+    }
     if (event.key !== 'Escape') return;
+    if (state.settingsOpen) {
+      event.preventDefault();
+      setSettingsDrawer(false);
+      return;
+    }
     const panel = byId('start-form');
     if (panel && !panel.hidden) {
       setStreamOptionsOpen(false);
@@ -2185,7 +3098,7 @@ function init() {
     if (document.hidden) {
       stopSpectrum();
     } else {
-      if (state.preview.active) startSpectrum();
+      if (state.preview.active && state.audioExpanded) startSpectrum();
       pollStatus();
       pollMonitor();
       updateTelemetry();
