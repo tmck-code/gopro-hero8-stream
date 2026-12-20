@@ -240,6 +240,7 @@ class WebServer:
                 'available': False,
                 'denoise': 0,
                 'rumble_hz': 0,
+                'rumble_amount': 50,
                 'enabled': False,
                 'running': False,
             })
@@ -253,9 +254,12 @@ class WebServer:
         try:
             denoise = int(body.get('denoise', current['denoise']))
             rumble_hz = int(body.get('rumble_hz', current['rumble_hz']))
+            rumble_amount = int(body.get('rumble_amount', current['rumble_amount']))
         except (TypeError, ValueError):
-            raise ValueError('denoise and rumble_hz must be integers') from None
-        return web.json_response(await self.audio_processor.configure(denoise, rumble_hz))
+            raise ValueError('denoise, rumble_hz and rumble_amount must be integers') from None
+        return web.json_response(
+            await self.audio_processor.configure(denoise, rumble_hz, rumble_amount),
+        )
 
     async def _monitor_stats(self, request: web.Request) -> web.Response:
         if self.monitor is None:

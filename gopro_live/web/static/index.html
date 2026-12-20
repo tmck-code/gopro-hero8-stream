@@ -244,9 +244,14 @@
                     <span id="denoise-hint" class="sr-only">Applies noise reduction to the live stream audio on the server. The meter, spectrum and alert reflect the processed audio.</span>
                   </div>
                   <div id="audio-rumble" class="audio-control-group audio-rumble">
-                    <label for="rumble-cutoff" class="audio-control-label" title="Server-side high-pass filter to remove low-frequency rumble"><svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg><span>Rumble cut</span></label>
+                    <label for="rumble-cutoff" class="audio-control-label" title="Server-side low-frequency rumble filter cutoff"><svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg><span>Rumble cut</span></label>
                     <input id="rumble-cutoff" type="range" min="0" max="300" step="10" value="0" aria-label="Rumble filter cutoff in hertz">
                     <output id="rumble-cutoff-value" for="rumble-cutoff">Off</output>
+                  </div>
+                  <div id="audio-rumble-amount" class="audio-control-group audio-rumble">
+                    <label for="rumble-amount" class="audio-control-label" title="How much low-frequency rumble to remove on the server"><svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg><span>Rumble amount</span></label>
+                    <input id="rumble-amount" type="range" min="0" max="100" step="1" value="50" aria-label="Rumble filter amount">
+                    <output id="rumble-amount-value" for="rumble-amount">50%</output>
                   </div>
                   <div class="audio-control-group audio-band-control">
                     <label for="sound-band" class="audio-control-label" title="Frequency band used by the sound limit and alert"><svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg><span>Band</span></label>

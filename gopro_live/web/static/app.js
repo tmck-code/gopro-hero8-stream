@@ -9,6 +9,7 @@ const SOUND_LIMIT_KEY = 'gopro-sound-limit-db';
 const DEFAULT_SOUND_LIMIT = -12;
 const DENOISE_KEY = 'gopro-denoise';
 const RUMBLE_KEY = 'gopro-rumble-hz';
+const RUMBLE_AMOUNT_KEY = 'gopro-rumble-amount';
 const SOUND_BAND_KEY = 'gopro-sound-band';
 const SOUND_BAND_LOW_KEY = 'gopro-sound-band-low';
 const SOUND_BAND_HIGH_KEY = 'gopro-sound-band-high';
@@ -140,6 +141,7 @@ const state = {
   soundLimit: DEFAULT_SOUND_LIMIT,
   denoiseAmount: 0,
   rumbleHz: 0,
+  rumbleAmount: 50,
   audioProcessing: {
     available: false,
     enabled: false,
@@ -845,14 +847,36 @@ function loadRumbleHz() {
   return 0;
 }
 
+function clampRumbleAmount(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 50;
+  return Math.max(0, Math.min(100, Math.round(number)));
+}
+
+function loadRumbleAmount() {
+  try {
+    const stored = localStorage.getItem(RUMBLE_AMOUNT_KEY);
+    if (stored !== null) return clampRumbleAmount(stored);
+  } catch (err) {
+    // storage can be unavailable in private or restricted contexts
+  }
+  return 50;
+}
+
 function updateRumbleUI() {
   const slider = byId('rumble-cutoff');
   const output = byId('rumble-cutoff-value');
   if (slider && Number(slider.value) !== state.rumbleHz) slider.value = String(state.rumbleHz);
   if (output) output.textContent = state.rumbleHz === 0 ? 'Off' : `${state.rumbleHz} Hz`;
+  const amountSlider = byId('rumble-amount');
+  const amountOutput = byId('rumble-amount-value');
+  if (amountSlider && Number(amountSlider.value) !== state.rumbleAmount) {
+    amountSlider.value = String(state.rumbleAmount);
+  }
+  if (amountOutput) amountOutput.textContent = state.rumbleAmount === 0 ? 'Off' : `${state.rumbleAmount}%`;
 }
 
-function setRumbleHz(value, persist) {
+function setRumbleHz(value, persist, schedule = true) {
   state.rumbleHz = clampRumbleHz(value);
   updateRumbleUI();
   if (persist) {
@@ -862,7 +886,20 @@ function setRumbleHz(value, persist) {
       // ignore storage failures
     }
   }
-  scheduleAudioProcessingSync();
+  if (schedule) scheduleAudioProcessingSync();
+}
+
+function setRumbleAmount(value, persist, schedule = true) {
+  state.rumbleAmount = clampRumbleAmount(value);
+  updateRumbleUI();
+  if (persist) {
+    try {
+      localStorage.setItem(RUMBLE_AMOUNT_KEY, String(state.rumbleAmount));
+    } catch (err) {
+      // ignore storage failures
+    }
+  }
+  if (schedule) scheduleAudioProcessingSync();
 }
 
 function previewHlsUrl() {
@@ -881,6 +918,7 @@ async function loadAudioProcessing() {
       if (Number(data.denoise) || Number(data.rumble_hz)) {
         state.denoiseAmount = clampDenoiseAmount(Number(data.denoise) / 100);
         state.rumbleHz = clampRumbleHz(data.rumble_hz);
+        state.rumbleAmount = clampRumbleAmount(data.rumble_amount != null ? data.rumble_amount : state.rumbleAmount);
         updateDenoiseUI();
         updateRumbleUI();
       } else if (localDenoise || localRumble) {
@@ -911,7 +949,7 @@ async function syncAudioProcessing() {
   try {
     const data = await api('/api/audio-processing', {
       method: 'POST',
-      body: { denoise, rumble_hz: rumbleHz },
+      body: { denoise, rumble_hz: rumbleHz, rumble_amount: state.rumbleAmount },
     });
     if (data && typeof data === 'object') {
       state.audioProcessing.available = data.available !== false;
@@ -979,7 +1017,7 @@ function applyDenoiseParam() {
   }
 }
 
-function setDenoiseAmount(value, persist) {
+function setDenoiseAmount(value, persist, schedule = true) {
   const amount = clampDenoiseAmount(value);
   state.denoiseAmount = amount;
   updateDenoiseUI();
@@ -991,7 +1029,7 @@ function setDenoiseAmount(value, persist) {
       // ignore storage failures; denoise still applies for this session
     }
   }
-  scheduleAudioProcessingSync();
+  if (schedule) scheduleAudioProcessingSync();
 }
 
 function ensureDenoiseWorklet() {
@@ -999,6 +1037,9 @@ function ensureDenoiseWorklet() {
 }
 
 function resumeAudio() {
+  if (typeof navigator !== 'undefined' && navigator.userActivation && !navigator.userActivation.hasBeenActive) {
+    return;
+  }
   const graph = ensureAudioGraph();
   if (!graph || !audio.ctx) return;
   if (audio.ctx.state === 'suspended') {
@@ -2246,21 +2287,27 @@ function handleHlsFatalError(hls, data) {
   const preview = state.preview;
   const Hls = window.Hls;
   const errorTypes = (Hls && Hls.ErrorTypes) || {};
-  if (preview.recover < 1) {
-    if (data && data.type === errorTypes.MEDIA_ERROR) {
-      preview.recover += 1;
-      showPreviewOverlay('Recovering live preview…', { play: false });
-      setPreviewBadge('Connecting…', 'warn');
-      hls.recoverMediaError();
-      return;
-    }
-    if (data && data.type === errorTypes.NETWORK_ERROR) {
-      preview.recover += 1;
-      showPreviewOverlay('Reconnecting to live preview…', { play: false });
-      setPreviewBadge('Connecting…', 'warn');
-      hls.startLoad();
-      return;
-    }
+  if (data && data.type === errorTypes.MEDIA_ERROR && preview.recover < 2) {
+    preview.recover += 1;
+    showPreviewOverlay('Recovering live preview…', { play: false });
+    setPreviewBadge('Connecting…', 'warn');
+    hls.recoverMediaError();
+    return;
+  }
+  if (data && data.type === errorTypes.NETWORK_ERROR && preview.recover < 6) {
+    preview.recover += 1;
+    showPreviewOverlay('Reconnecting to live preview…', { play: false });
+    setPreviewBadge('Connecting…', 'warn');
+    window.setTimeout(() => {
+      if (state.preview.hls !== hls) return;
+      try {
+        hls.loadSource(previewHlsUrl());
+        hls.startLoad();
+      } catch (err) {
+        // let the next error trigger another retry
+      }
+    }, 800);
+    return;
   }
   const detail = data && data.details ? ` (${data.details})` : '';
   showPreviewOverlay(`Live preview failed to load${detail}`, { error: true, link: true, play: false });
@@ -3769,6 +3816,7 @@ function init() {
   setSoundLimit(loadSoundLimit(), false);
   setDenoiseAmount(loadDenoiseAmount(), false);
   setRumbleHz(loadRumbleHz(), false);
+  setRumbleAmount(loadRumbleAmount(), false);
   loadSoundBandState();
   updateBandUI(true);
   state.calibrationResult = loadCalibrationResult();
@@ -3800,11 +3848,18 @@ function init() {
   }
   const denoiseSlider = byId('denoise-amount');
   if (denoiseSlider) {
-    denoiseSlider.addEventListener('input', () => setDenoiseAmount(Number(denoiseSlider.value) / 100, true));
+    denoiseSlider.addEventListener('input', () => setDenoiseAmount(Number(denoiseSlider.value) / 100, true, false));
+    denoiseSlider.addEventListener('change', () => setDenoiseAmount(Number(denoiseSlider.value) / 100, true, true));
   }
   const rumbleSlider = byId('rumble-cutoff');
   if (rumbleSlider) {
-    rumbleSlider.addEventListener('input', () => setRumbleHz(Number(rumbleSlider.value), true));
+    rumbleSlider.addEventListener('input', () => setRumbleHz(Number(rumbleSlider.value), true, false));
+    rumbleSlider.addEventListener('change', () => setRumbleHz(Number(rumbleSlider.value), true, true));
+  }
+  const rumbleAmountSlider = byId('rumble-amount');
+  if (rumbleAmountSlider) {
+    rumbleAmountSlider.addEventListener('input', () => setRumbleAmount(Number(rumbleAmountSlider.value), true, false));
+    rumbleAmountSlider.addEventListener('change', () => setRumbleAmount(Number(rumbleAmountSlider.value), true, true));
   }
   const calibrateButton = byId('audio-calibrate-button');
   if (calibrateButton) calibrateButton.addEventListener('click', handleCalibrationClick);

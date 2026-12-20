@@ -152,8 +152,9 @@ gopro-live serve --upstream http://localhost:8766 --hls-upstream http://localhos
   dashboard shows an audio dBFS meter with an adjustable alert threshold persisted in the
   browser (plus a visual alert when the level is too low), stream latency, playback/ingest
   throughput, viewers, video codec/resolution/fps, buffer, dropped/errored frames, and
-  source status. Server denoise and a low-frequency rumble high-pass filter are applied by
-  an ffmpeg republish stage (`live/processed`) and can be adjusted from the Audio panel.
+  source status. Server denoise and a low-frequency rumble filter (cutoff frequency and
+  amount) are applied by an ffmpeg republish stage (`live/processed`) and can be adjusted
+  from the Audio panel.
 - **Settings**: camera settings use sliders for ordered choices and mark the default option
   with `(default)`. Related controls are combined where practical (ISO min/max, stream
   bitrate). Camera settings are locked while a live stream is active; stop the stream before

@@ -24,6 +24,7 @@ class AudioProcessor:
         self.ffmpeg = ffmpeg
         self._denoise = 0
         self._rumble_hz = 0
+        self._rumble_amount = 50
         self._task: asyncio.Task[None] | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._closed = False
@@ -34,21 +35,23 @@ class AudioProcessor:
 
     @property
     def enabled(self) -> bool:
-        return self._denoise > 0 or self._rumble_hz > 0
+        return self._denoise > 0 or (self._rumble_hz > 0 and self._rumble_amount > 0)
 
     def snapshot(self) -> dict[str, Any]:
         return {
             'available': self.available,
             'denoise': self._denoise,
             'rumble_hz': self._rumble_hz,
+            'rumble_amount': self._rumble_amount,
             'enabled': self.enabled,
             'running': self._task is not None and not self._task.done(),
         }
 
     def _audio_filter(self) -> str:
         filters: list[str] = []
-        if self._rumble_hz >= 20:
-            filters.append(f'highpass=f={self._rumble_hz}')
+        if self._rumble_hz >= 20 and self._rumble_amount > 0:
+            gain_db = round(-0.36 * self._rumble_amount, 1)
+            filters.append(f'bass=g={gain_db}:f={self._rumble_hz}:t=q:w=0.7')
         if self._denoise > 0:
             nr = round(0.1 + (self._denoise / 100) * 20.0, 1)
             filters.append(f'afftdn=nr={nr}:nf=-30')
@@ -83,15 +86,25 @@ class AudioProcessor:
             f'{self.rtmp_url}/{self.target_path}',
         ]
 
-    async def configure(self, denoise: int, rumble_hz: int) -> dict[str, Any]:
+    async def configure(self, denoise: int, rumble_hz: int, rumble_amount: int) -> dict[str, Any]:
         if self._closed:
             raise ValueError('audio processor is closed')
         if isinstance(denoise, bool) or not isinstance(denoise, int) or denoise < 0 or denoise > 100:
             raise ValueError('denoise must be an integer from 0 to 100')
         if isinstance(rumble_hz, bool) or not isinstance(rumble_hz, int) or rumble_hz < 0 or rumble_hz > 300:
             raise ValueError('rumble_hz must be an integer from 0 to 300')
+        if (
+            isinstance(rumble_amount, bool)
+            or not isinstance(rumble_amount, int)
+            or rumble_amount < 0
+            or rumble_amount > 100
+        ):
+            raise ValueError('rumble_amount must be an integer from 0 to 100')
+        if (denoise, rumble_hz, rumble_amount) == (self._denoise, self._rumble_hz, self._rumble_amount):
+            return self.snapshot()
         self._denoise = denoise
         self._rumble_hz = rumble_hz
+        self._rumble_amount = rumble_amount
         await self._restart()
         return self.snapshot()
 
