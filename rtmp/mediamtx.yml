@@ -32,7 +32,7 @@ hls: true
 hlsAddress: :8888
 hlsEncryption: false
 hlsAlwaysRemux: true
-hlsVariant: mpegts
+hlsVariant: lowLatency
 hlsSegmentCount: 7
 hlsSegmentDuration: 1s
 hlsPartDuration: 200ms

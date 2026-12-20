@@ -1436,6 +1436,8 @@ async def test_dashboard_fullscreen_player_drawer_collapsed_panels_and_progress(
             'trapDrawerFocus',
             'requestFullscreen',
             'requestPictureInPicture',
+            'lowLatencyMode: true',
+            'maxLiveSyncPlaybackRate: 1.5',
             'updatePlayButton',
             'pictureInPictureEnabled',
             'renderLivestreamCameraSettings',

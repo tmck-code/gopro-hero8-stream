@@ -2161,8 +2161,8 @@ function startPreview() {
     preview.mode = 'hls';
     try {
       const hls = new Hls({
-        liveSyncDurationCount: 3,
-        lowLatencyMode: false,
+        lowLatencyMode: true,
+        maxLiveSyncPlaybackRate: 1.5,
       });
       preview.hls = hls;
       hls.on(Hls.Events.MANIFEST_PARSED, () => {

@@ -143,8 +143,9 @@ gopro-live serve --upstream http://localhost:8766 --hls-upstream http://localhos
   `--hls-upstream` or `$HLS_UPSTREAM` (Compose sets `http://rtmp:8888`; native `serve`
   defaults to `http://127.0.0.1:8888`, `bridge` exposes no preview). When a stream is
   active the dashboard shows a live preview player: hls.js (bundled locally, no CDN) is
-  used in Chrome/Firefox, native HLS in Safari. Direct HLS playback on `:8888` remains
-  available for VLC/ffplay/Safari.
+  used in Chrome/Firefox, native HLS in Safari. MediaMTX serves Low-Latency HLS with 200ms
+  parts and the player runs hls.js in low-latency mode so the preview stays close to live.
+  Direct HLS playback on `:8888` remains available for VLC/ffplay/Safari.
 - **Live monitoring**: `serve` reads MediaMTX path stats via `/api/monitor` using the
   MediaMTX API at `--rtmp-api` or `$MEDIAMTX_API_URL` (Compose sets `http://rtmp:9997`;
   native `serve` defaults to `http://127.0.0.1:9997`; `bridge` exposes no UI). The
