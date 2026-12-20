@@ -33,6 +33,8 @@ services:
       HLS_UPSTREAM: ${HLS_UPSTREAM:-http://rtmp:8888}
       # MediaMTX control API on the compose network, used for /api/monitor telemetry.
       MEDIAMTX_API_URL: ${MEDIAMTX_API_URL:-http://rtmp:9997}
+      # RTMP base URL used by the server-side audio processor.
+      MEDIAMTX_RTMP_URL: ${MEDIAMTX_RTMP_URL:-rtmp://rtmp:1935}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

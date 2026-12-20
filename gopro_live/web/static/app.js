@@ -3,15 +3,45 @@
 const CATEGORY_ORDER = ['Exposure & colour', 'Video'];
 const LIVESTREAM_CAMERA_KEYS = ['stream-fps', 'stream-rec-res', 'stream-rec-fps', 'stream-gop', 'stream-idr'];
 const HLS_URL = '/hls/live/gopro/index.m3u8';
+const PROCESSED_HLS_URL = '/hls/live/processed/index.m3u8';
 const THEME_KEY = 'gopro-theme';
 const SOUND_LIMIT_KEY = 'gopro-sound-limit-db';
 const DEFAULT_SOUND_LIMIT = -12;
 const DENOISE_KEY = 'gopro-denoise';
+const RUMBLE_KEY = 'gopro-rumble-hz';
 const SOUND_BAND_KEY = 'gopro-sound-band';
 const SOUND_BAND_LOW_KEY = 'gopro-sound-band-low';
 const SOUND_BAND_HIGH_KEY = 'gopro-sound-band-high';
 const VIDEO_ROTATION_KEY = 'gopro-video-rotation';
 const VIDEO_ROTATIONS = [0, 90, 180, 270];
+const VIDEO_ZOOM_KEY = 'gopro-video-zoom';
+const VIDEO_ZOOMS = ['fit', 'fill', 'stretch', 'zoom-150', 'zoom-200'];
+const SETTING_DEFAULTS = {
+  protune: 0,
+  'low-light': 0,
+  'iso-max': 0,
+  'iso-min': 8,
+  shutter: 0,
+  ev: 4,
+  wb: 0,
+  color: 0,
+  sharpness: 0,
+  'anti-flicker': 0,
+  resolution: 9,
+  fps: 8,
+  lens: 0,
+  hypersmooth: 2,
+  bitrate: 0,
+  compression: 0,
+  'stream-res': 9,
+  'stream-fps': 8,
+  'stream-rec-res': 9,
+  'stream-rec-fps': 8,
+  'stream-window': 7,
+  'stream-gop': 0,
+  'stream-idr': 0,
+  'stream-bitrate': 4_000_000,
+};
 const CALIBRATION_KEY = 'gopro-noise-calibration';
 const CALIBRATION_FRAMES = 25;
 const CALIBRATION_INTERVAL_MS = 100;
@@ -107,10 +137,18 @@ const state = {
   },
   soundLimit: DEFAULT_SOUND_LIMIT,
   denoiseAmount: 0,
+  rumbleHz: 0,
+  audioProcessing: {
+    available: false,
+    enabled: false,
+    timer: null,
+    syncing: false,
+  },
   soundBand: 'full',
   soundBandLow: 250,
   soundBandHigh: 2000,
   videoRotation: 0,
+  videoZoom: 'fit',
   calibrationResult: null,
   calibration: {
     running: false,
@@ -646,9 +684,41 @@ function handleVideoRotationChange(event) {
   applyVideoRotation(event.target.value, true);
 }
 
+function normalizeVideoZoom(value) {
+  return VIDEO_ZOOMS.includes(value) ? value : 'fit';
+}
+
+function loadVideoZoom() {
+  try {
+    return normalizeVideoZoom(localStorage.getItem(VIDEO_ZOOM_KEY));
+  } catch (err) {
+    return 'fit';
+  }
+}
+
+function applyVideoZoom(value, persist) {
+  const zoom = normalizeVideoZoom(value);
+  state.videoZoom = zoom;
+  const viewport = document.querySelector('.monitor-viewport');
+  if (viewport) viewport.dataset.videoZoom = zoom;
+  const select = byId('video-zoom');
+  if (select && select.value !== zoom) select.value = zoom;
+  if (persist) {
+    try {
+      localStorage.setItem(VIDEO_ZOOM_KEY, zoom);
+    } catch (err) {
+      // ignore storage failures; zoom still applies for this session
+    }
+  }
+}
+
+function handleVideoZoomChange(event) {
+  applyVideoZoom(event.target.value, true);
+}
+
 /* Live audio metering */
-function highpassFrequencyForAmount(amount) {
-  return clampDenoiseAmount(amount) > 0 ? 120 : 10;
+function highpassFrequencyForAmount() {
+  return 10;
 }
 
 function applyHighpassFrequency() {
@@ -740,28 +810,12 @@ function ensureAudioGraph() {
   }
 }
 
-function markDenoiseUnavailable(reason) {
+function markDenoiseUnavailable() {
   audio.denoiseFailed = true;
   audio.denoiseReady = false;
-  const slider = byId('denoise-amount');
-  if (slider) {
-    slider.disabled = true;
-    slider.title = 'Preview denoise is unavailable in this browser';
-  }
-  const output = byId('denoise-value');
-  if (output) {
-    output.textContent = 'Unavailable';
-    output.title = 'Preview denoise requires AudioWorklet support';
-  }
-  const group = byId('audio-denoise');
-  if (group) {
-    group.classList.add('is-unavailable');
-    group.title = `Denoise unavailable: ${reason}`;
-  }
 }
 
 function updateDenoiseUI() {
-  if (audio.denoiseFailed) return;
   const slider = byId('denoise-amount');
   const output = byId('denoise-value');
   const pct = Math.round(state.denoiseAmount * 100);
@@ -770,6 +824,121 @@ function updateDenoiseUI() {
     if (Number(slider.value) !== pct) slider.value = String(pct);
   }
   if (output) output.textContent = pct === 0 ? 'Off' : `${pct}%`;
+}
+
+function clampRumbleHz(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 0;
+  const rounded = Math.round(number / 10) * 10;
+  return Math.max(0, Math.min(300, rounded));
+}
+
+function loadRumbleHz() {
+  try {
+    const stored = localStorage.getItem(RUMBLE_KEY);
+    if (stored !== null) return clampRumbleHz(stored);
+  } catch (err) {
+    // storage can be unavailable in private or restricted contexts
+  }
+  return 0;
+}
+
+function updateRumbleUI() {
+  const slider = byId('rumble-cutoff');
+  const output = byId('rumble-cutoff-value');
+  if (slider && Number(slider.value) !== state.rumbleHz) slider.value = String(state.rumbleHz);
+  if (output) output.textContent = state.rumbleHz === 0 ? 'Off' : `${state.rumbleHz} Hz`;
+}
+
+function setRumbleHz(value, persist) {
+  state.rumbleHz = clampRumbleHz(value);
+  updateRumbleUI();
+  if (persist) {
+    try {
+      localStorage.setItem(RUMBLE_KEY, String(state.rumbleHz));
+    } catch (err) {
+      // ignore storage failures
+    }
+  }
+  scheduleAudioProcessingSync();
+}
+
+function previewHlsUrl() {
+  return state.audioProcessing.enabled ? PROCESSED_HLS_URL : HLS_URL;
+}
+
+async function loadAudioProcessing() {
+  try {
+    const data = await api('/api/audio-processing');
+    if (!data || typeof data !== 'object') return;
+    state.audioProcessing.available = data.available !== false;
+    state.audioProcessing.enabled = Boolean(data.enabled);
+    if (state.audioProcessing.available) {
+      const localDenoise = Math.round(state.denoiseAmount * 100);
+      const localRumble = state.rumbleHz;
+      if (Number(data.denoise) || Number(data.rumble_hz)) {
+        state.denoiseAmount = clampDenoiseAmount(Number(data.denoise) / 100);
+        state.rumbleHz = clampRumbleHz(data.rumble_hz);
+        updateDenoiseUI();
+        updateRumbleUI();
+      } else if (localDenoise || localRumble) {
+        scheduleAudioProcessingSync();
+      }
+    }
+  } catch (err) {
+    state.audioProcessing.available = false;
+  }
+}
+
+function restartPreviewForAudioProcessing(wasEnabled, nowEnabled) {
+  if (wasEnabled === nowEnabled || !state.preview.active) return;
+  destroyPreview();
+  window.setTimeout(() => {
+    if (!state.preview.active && state.camera && state.camera.livestream && state.camera.livestream.streaming) {
+      startPreview();
+    }
+  }, 1200);
+}
+
+async function syncAudioProcessing() {
+  if (state.audioProcessing.syncing) return;
+  state.audioProcessing.syncing = true;
+  const denoise = Math.round(state.denoiseAmount * 100);
+  const rumbleHz = state.rumbleHz;
+  const wasEnabled = state.audioProcessing.enabled;
+  try {
+    const data = await api('/api/audio-processing', {
+      method: 'POST',
+      body: { denoise, rumble_hz: rumbleHz },
+    });
+    if (data && typeof data === 'object') {
+      state.audioProcessing.available = data.available !== false;
+      state.audioProcessing.enabled = Boolean(data.enabled);
+      const nowEnabled = state.audioProcessing.enabled;
+      if (wasEnabled !== nowEnabled) restartPreviewForAudioProcessing(wasEnabled, nowEnabled);
+    }
+  } catch (err) {
+    showToast(`Audio processing failed: ${err.message}`, 'error');
+  } finally {
+    state.audioProcessing.syncing = false;
+    if (state.audioProcessing.timer === 'pending') {
+      state.audioProcessing.timer = null;
+      scheduleAudioProcessingSync();
+    }
+  }
+}
+
+function scheduleAudioProcessingSync() {
+  if (!state.audioProcessing.available) return;
+  if (state.audioProcessing.syncing) {
+    state.audioProcessing.timer = 'pending';
+    return;
+  }
+  if (state.audioProcessing.timer) window.clearTimeout(state.audioProcessing.timer);
+  state.audioProcessing.timer = window.setTimeout(() => {
+    state.audioProcessing.timer = null;
+    syncAudioProcessing();
+  }, 350);
 }
 
 function clampDenoiseAmount(value) {
@@ -820,51 +989,11 @@ function setDenoiseAmount(value, persist) {
       // ignore storage failures; denoise still applies for this session
     }
   }
+  scheduleAudioProcessingSync();
 }
 
 function ensureDenoiseWorklet() {
-  if (!audio.ctx || audio.denoiseNode || audio.denoiseFailed || audio.denoiseLoadPromise) return;
-  if (!audio.ctx.audioWorklet || typeof window.AudioWorkletNode !== 'function') {
-    markDenoiseUnavailable('AudioWorklet not supported');
-    return;
-  }
-  audio.denoiseLoadPromise = (async () => {
-    try {
-      await audio.ctx.audioWorklet.addModule('/static/denoise-worklet.js');
-      if (!audio.ctx || !audio.highpass || !audio.analyser) return;
-      const highpass = audio.highpass;
-      const node = new window.AudioWorkletNode(audio.ctx, 'gopro-denoise');
-      const amount = node.parameters.get('amount');
-      if (amount) amount.value = clampDenoiseAmount(state.denoiseAmount);
-      highpass.connect(node);
-      node.connect(audio.analyser);
-      try {
-        highpass.disconnect(audio.analyser);
-      } catch (err) {
-        try {
-          highpass.disconnect(node);
-        } catch (cleanupErr) {
-          // node was not connected
-        }
-        try {
-          highpass.connect(audio.analyser);
-        } catch (cleanupErr) {
-          // raw path was still attached
-        }
-        markDenoiseUnavailable('reconnect failed');
-        return;
-      }
-      audio.denoiseNode = node;
-      audio.denoiseParam = amount || null;
-      audio.denoiseReady = true;
-      updateDenoiseUI();
-      applyDenoiseParam();
-    } catch (err) {
-      markDenoiseUnavailable('load failed');
-    } finally {
-      audio.denoiseLoadPromise = null;
-    }
-  })();
+  // Audio denoise is applied server-side to the HLS stream.
 }
 
 function resumeAudio() {
@@ -2174,7 +2303,7 @@ function startPreview() {
         if (!data || !data.fatal) return;
         handleHlsFatalError(hls, data);
       });
-      hls.loadSource(HLS_URL);
+      hls.loadSource(previewHlsUrl());
       hls.attachMedia(video);
     } catch (err) {
       preview.active = false;
@@ -2274,6 +2403,22 @@ function updatePreview(camera) {
   }
 }
 
+function updateSettingsLock(camera) {
+  const cam = camera || {};
+  const locked = Boolean(cam.livestream && cam.livestream.streaming);
+  const note = byId('settings-lock-note');
+  if (note) note.hidden = !locked;
+  for (const rootId of ['settings-root', 'livestream-camera-settings']) {
+    const root = byId(rootId);
+    if (!root) continue;
+    root.classList.toggle('is-locked', locked);
+    root.querySelectorAll('select, input, button').forEach((control) => {
+      const saving = control.dataset.saving === '1';
+      control.disabled = locked ? !saving : saving;
+    });
+  }
+}
+
 function renderCamera(camera) {
   const cam = camera || {};
   state.camera = camera || null;
@@ -2286,6 +2431,7 @@ function renderCamera(camera) {
   if (cam.preset_group_name && !modeParts.includes(cam.preset_group_name)) modeParts.push(cam.preset_group_name);
   setText('mode-value', modeParts.length ? modeParts.join(' / ') : '—');
   updatePreview(cam);
+  updateSettingsLock(cam);
 }
 
 /* Settings */
@@ -2322,19 +2468,36 @@ function isOnOff(setting) {
   return labels.get(0) === 'off' && labels.get(1) === 'on';
 }
 
+function settingOptions(setting) {
+  const options = setting.options ? setting.options.slice() : [];
+  if (!options.some((opt) => Number(opt.value) === Number(setting.value))) {
+    options.push({ value: setting.value, label: String(setting.label != null ? setting.label : setting.value) });
+  }
+  return options;
+}
+
+function optionDisplayLabel(setting, opt) {
+  const label = String(opt.label != null ? opt.label : opt.value);
+  const isDefault = Object.prototype.hasOwnProperty.call(SETTING_DEFAULTS, setting.key)
+    && Number(SETTING_DEFAULTS[setting.key]) === Number(opt.value);
+  if (!isDefault || label.toLowerCase() === 'default') return label;
+  return `${label} (default)`;
+}
+
+function isSliderSetting(setting) {
+  return !isOnOff(setting) && Array.isArray(setting.options) && setting.options.length >= 3;
+}
+
 function buildSelect(setting, row, status) {
   const shell = document.createElement('div');
   shell.className = 'select-shell';
   const select = document.createElement('select');
   select.id = `setting-${setting.key}`;
-  const options = setting.options ? setting.options.slice() : [];
-  if (!options.some((opt) => Number(opt.value) === Number(setting.value))) {
-    options.push({ value: setting.value, label: String(setting.label != null ? setting.label : setting.value) });
-  }
+  const options = settingOptions(setting);
   for (const opt of options) {
     const option = document.createElement('option');
     option.value = String(opt.value);
-    option.textContent = opt.label;
+    option.textContent = optionDisplayLabel(setting, opt);
     select.appendChild(option);
   }
   select.value = String(setting.value);
@@ -2343,6 +2506,56 @@ function buildSelect(setting, row, status) {
   });
   shell.append(select, makeIcon('i-chevron-down'));
   return { element: shell, control: select };
+}
+
+function syncSliderControl(control, setting, options) {
+  const list = options || settingOptions(setting);
+  control._settingOptions = list;
+  const index = Math.max(0, list.findIndex((opt) => Number(opt.value) === Number(setting.value)));
+  control.value = String(index);
+  const output = control._settingOutput;
+  if (output) output.textContent = optionDisplayLabel(setting, list[index] || { value: setting.value, label: setting.value });
+}
+
+function buildSlider(setting, row, status) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'slider-setting';
+  const options = settingOptions(setting);
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.id = `setting-${setting.key}`;
+  input.min = '0';
+  input.max = String(Math.max(0, options.length - 1));
+  input.step = '1';
+  const output = document.createElement('output');
+  output.className = 'slider-value';
+  output.htmlFor = input.id;
+  input._settingOutput = output;
+  input._settingOptions = options;
+  syncSliderControl(input, setting, options);
+  input.addEventListener('input', () => {
+    const opt = options[Number(input.value)] || options[0];
+    if (opt) output.textContent = optionDisplayLabel(setting, opt);
+  });
+  input.addEventListener('change', () => {
+    const opt = options[Number(input.value)] || options[0];
+    if (opt) saveSetting(setting, input, row, status, Number(opt.value));
+  });
+  const endpoints = document.createElement('div');
+  endpoints.className = 'slider-endpoints';
+  const first = document.createElement('span');
+  first.textContent = options.length ? optionDisplayLabel(setting, options[0]) : '';
+  const last = document.createElement('span');
+  last.textContent = options.length ? optionDisplayLabel(setting, options[options.length - 1]) : '';
+  endpoints.append(first, last);
+  wrapper.append(input, output, endpoints);
+  return { element: wrapper, control: input };
+}
+
+function toggleDisplayLabel(setting, value) {
+  const opt = (setting.options || []).find((item) => Number(item.value) === Number(value));
+  const label = opt ? opt.label : (value ? 'on' : 'off');
+  return optionDisplayLabel(setting, { value, label });
 }
 
 function buildToggle(setting, row, status) {
@@ -2356,8 +2569,10 @@ function buildToggle(setting, row, status) {
   track.className = 'toggle-track';
   const text = document.createElement('span');
   text.className = 'toggle-label';
-  text.textContent = setting.label || (input.checked ? 'on' : 'off');
+  text.dataset.toggleLabel = '1';
+  text.textContent = toggleDisplayLabel(setting, setting.value);
   input.addEventListener('change', () => {
+    text.textContent = toggleDisplayLabel(setting, input.checked ? 1 : 0);
     saveSetting(setting, input, row, status, input.checked ? 1 : 0);
   });
   wrapper.append(input, track, text);
@@ -2382,10 +2597,42 @@ function buildSettingRow(setting) {
   status.className = 'setting-status';
   status.setAttribute('aria-live', 'polite');
 
-  const built = isOnOff(setting)
-    ? buildToggle(setting, row, status)
-    : buildSelect(setting, row, status);
+  let built;
+  if (isOnOff(setting)) built = buildToggle(setting, row, status);
+  else if (isSliderSetting(setting)) built = buildSlider(setting, row, status);
+  else built = buildSelect(setting, row, status);
   controls.append(built.element, status);
+  row.append(label, controls);
+  return row;
+}
+
+function buildCombinedIsoRow(minSetting, maxSetting) {
+  const row = document.createElement('div');
+  row.className = 'setting-row setting-row-combined';
+  row.dataset.key = 'iso-range';
+  row.dataset.search = `${searchText(minSetting)} ${searchText(maxSetting)}`;
+  row.title = `iso-min (ID ${minSetting.id}), iso-max (ID ${maxSetting.id})`;
+
+  const label = document.createElement('span');
+  label.className = 'setting-name';
+  label.textContent = 'ISO range';
+
+  const controls = document.createElement('div');
+  controls.className = 'setting-controls combined-controls';
+  for (const [name, setting] of [['Min', minSetting], ['Max', maxSetting]]) {
+    const group = document.createElement('div');
+    group.className = 'combined-control';
+    const groupLabel = document.createElement('label');
+    groupLabel.className = 'combined-label';
+    groupLabel.htmlFor = `setting-${setting.key}`;
+    groupLabel.textContent = name;
+    const status = document.createElement('span');
+    status.className = 'setting-status';
+    status.setAttribute('aria-live', 'polite');
+    const built = buildSlider(setting, row, status);
+    group.append(groupLabel, built.element, status);
+    controls.append(group);
+  }
   row.append(label, controls);
   return row;
 }
@@ -2519,7 +2766,12 @@ function renderSettings(settings, missing) {
 
     const grid = document.createElement('div');
     grid.className = 'settings-grid';
+    const isoMin = items.find((item) => item.key === 'iso-min');
+    const isoMax = items.find((item) => item.key === 'iso-max');
+    const combineIso = Boolean(isoMin && isoMax && isSliderSetting(isoMin) && isSliderSetting(isoMax));
+    if (combineIso) grid.appendChild(buildCombinedIsoRow(isoMin, isoMax));
     for (const setting of items) {
+      if (combineIso && (setting.key === 'iso-min' || setting.key === 'iso-max')) continue;
       grid.appendChild(buildSettingRow(setting));
     }
     details.append(summary, grid);
@@ -2549,10 +2801,34 @@ function renderSettings(settings, missing) {
 
   renderLivestreamCameraSettings(settings, missing);
   filterSettings(ui.searchInput ? ui.searchInput.value : '');
+  updateSettingsLock(state.camera);
+}
+
+function refreshSettingControl(setting, control) {
+  if (control.type === 'checkbox') {
+    control.checked = Number(setting.value) === 1;
+    const label = control.parentNode ? control.parentNode.querySelector('.toggle-label') : null;
+    if (label) label.textContent = toggleDisplayLabel(setting, setting.value);
+    return;
+  }
+  if (control.type === 'range') {
+    syncSliderControl(control, setting);
+    return;
+  }
+  const options = settingOptions(setting);
+  control.replaceChildren();
+  for (const opt of options) {
+    const option = document.createElement('option');
+    option.value = String(opt.value);
+    option.textContent = optionDisplayLabel(setting, opt);
+    control.appendChild(option);
+  }
+  control.value = String(setting.value);
 }
 
 async function saveSetting(setting, control, row, status, newValue) {
   const previous = setting.value;
+  control.dataset.saving = '1';
   control.disabled = true;
   row.classList.remove('saved', 'error');
   status.className = 'setting-status saving';
@@ -2567,21 +2843,11 @@ async function saveSetting(setting, control, row, status, newValue) {
     if (saved) {
       Object.assign(setting, saved);
       state.settings.set(setting.key, setting);
-      control.value = String(setting.value);
     } else {
       setting.value = newValue;
+      setting.label = String(newValue);
     }
-    if (control.type === 'checkbox') {
-      control.checked = Number(setting.value) === 1;
-      const label = control.parentNode ? control.parentNode.querySelector('.toggle-label') : null;
-      if (label) label.textContent = setting.label || (control.checked ? 'on' : 'off');
-    } else if (setting.options && !setting.options.some((opt) => Number(opt.value) === Number(setting.value))) {
-      const extra = document.createElement('option');
-      extra.value = String(setting.value);
-      extra.textContent = setting.label || String(setting.value);
-      control.appendChild(extra);
-      control.value = String(setting.value);
-    }
+    refreshSettingControl(setting, control);
     row.dataset.search = searchText(setting);
     updateCategoryGlances();
     status.className = 'setting-status saved';
@@ -2594,22 +2860,17 @@ async function saveSetting(setting, control, row, status, newValue) {
       }
     }, 1600);
   } catch (err) {
-    control.disabled = false;
-    if (control.type === 'checkbox') {
-      control.checked = Number(previous) === 1;
-      const label = control.parentNode ? control.parentNode.querySelector('.toggle-label') : null;
-      if (label) label.textContent = setting.label || (control.checked ? 'on' : 'off');
-    } else {
-      control.value = String(previous);
-    }
+    setting.value = previous;
+    refreshSettingControl(setting, control);
     status.className = 'setting-status error';
     status.textContent = 'Error';
     status.title = err.message;
     row.classList.add('error');
     showToast(err.message, 'error');
-    return;
+  } finally {
+    delete control.dataset.saving;
+    updateSettingsLock(state.camera);
   }
-  control.disabled = false;
 }
 
 function refreshErrorOverlay() {
@@ -3270,20 +3531,15 @@ function buildStreamPayload() {
   const url = form.elements.url.value.trim();
   if (url) payload.url = url;
 
-  const bitrateFields = [
-    ['min_bitrate', 'min-bitrate'],
-    ['max_bitrate', 'max-bitrate'],
-    ['start_bitrate', 'start-bitrate'],
-  ];
-  for (const [key, fieldName] of bitrateFields) {
-    const raw = form.elements[fieldName].value.trim();
-    const value = Number(raw);
-    if (!raw || !Number.isInteger(value) || value < 0) {
-      showToast(`${key.replace('_', ' ')} must be a non-negative integer`, 'error');
-      return null;
-    }
-    payload[key] = value;
+  const rawBitrate = form.elements.bitrate.value.trim();
+  const bitrate = Number(rawBitrate);
+  if (!rawBitrate || !Number.isInteger(bitrate) || bitrate < 0) {
+    showToast('stream bitrate must be a non-negative integer', 'error');
+    return null;
   }
+  payload.min_bitrate = bitrate;
+  payload.max_bitrate = bitrate;
+  payload.start_bitrate = bitrate;
   return payload;
 }
 
@@ -3389,16 +3645,12 @@ function init() {
   ui.searchInput = byId('settings-search');
   setSoundLimit(loadSoundLimit(), false);
   setDenoiseAmount(loadDenoiseAmount(), false);
+  setRumbleHz(loadRumbleHz(), false);
   loadSoundBandState();
   updateBandUI(true);
   state.calibrationResult = loadCalibrationResult();
   updateCalibrationResult(state.calibrationResult);
-  const SupportCtx = window.AudioContext || window.webkitAudioContext;
-  if (!SupportCtx || typeof window.AudioWorkletNode !== 'function' || !('audioWorklet' in SupportCtx.prototype)) {
-    markDenoiseUnavailable('AudioWorklet not supported');
-  } else {
-    updateDenoiseUI();
-  }
+  updateDenoiseUI();
   resetAudioUI();
   updateAudioToggleButton();
   readSpectrumPalette();
@@ -3407,6 +3659,18 @@ function init() {
   applyVideoRotation(loadVideoRotation(), false);
   const videoRotation = byId('video-rotation');
   if (videoRotation) videoRotation.addEventListener('change', handleVideoRotationChange);
+  applyVideoZoom(loadVideoZoom(), false);
+  const videoZoom = byId('video-zoom');
+  if (videoZoom) videoZoom.addEventListener('change', handleVideoZoomChange);
+  const streamBitrate = byId('stream-bitrate');
+  if (streamBitrate) {
+    const updateBitrateLabel = () => {
+      const output = byId('stream-bitrate-value');
+      if (output) output.textContent = `${streamBitrate.value} kbps`;
+    };
+    streamBitrate.addEventListener('input', updateBitrateLabel);
+    updateBitrateLabel();
+  }
   const soundSlider = byId('sound-limit');
   if (soundSlider) {
     soundSlider.addEventListener('input', () => setSoundLimit(soundSlider.value, true));
@@ -3414,6 +3678,10 @@ function init() {
   const denoiseSlider = byId('denoise-amount');
   if (denoiseSlider) {
     denoiseSlider.addEventListener('input', () => setDenoiseAmount(Number(denoiseSlider.value) / 100, true));
+  }
+  const rumbleSlider = byId('rumble-cutoff');
+  if (rumbleSlider) {
+    rumbleSlider.addEventListener('input', () => setRumbleHz(Number(rumbleSlider.value), true));
   }
   const calibrateButton = byId('audio-calibrate-button');
   if (calibrateButton) calibrateButton.addEventListener('click', handleCalibrationClick);
@@ -3542,6 +3810,7 @@ function init() {
 
   loadPairing();
   loadAdapters();
+  loadAudioProcessing();
   pollMonitor();
   updateTelemetry();
   window.setInterval(() => {

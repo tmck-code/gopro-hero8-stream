@@ -45,3 +45,5 @@ moq: false
 paths:
   live/gopro:
     source: publisher
+  live/processed:
+    source: publisher

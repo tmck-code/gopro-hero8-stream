@@ -719,7 +719,26 @@ a:focus-visible,
   pointer-events: auto;
   transform: translate(-50%, -50%) rotate(0deg);
   transform-origin: center;
-  transition: transform 0.18s ease;
+  scale: 1;
+  transition: transform 0.18s ease, scale 0.18s ease;
+}
+
+.monitor-viewport[data-video-zoom='fill'] #stream-video {
+  object-fit: cover;
+}
+
+.monitor-viewport[data-video-zoom='stretch'] #stream-video {
+  object-fit: fill;
+}
+
+.monitor-viewport[data-video-zoom='zoom-150'] #stream-video {
+  object-fit: cover;
+  scale: 1.5;
+}
+
+.monitor-viewport[data-video-zoom='zoom-200'] #stream-video {
+  object-fit: cover;
+  scale: 2;
 }
 
 .monitor-viewport[data-video-rotation='90'] #stream-video,
@@ -1814,7 +1833,8 @@ select {
   border-color: var(--accent);
 }
 
-.missing-note {
+.missing-note,
+.settings-lock-note {
   margin: 8px 0 0;
   padding: 7px 9px;
   border: 1px solid var(--standby);
@@ -1823,6 +1843,11 @@ select {
   color: var(--standby);
   font-size: 12.5px;
   font-weight: 500;
+}
+
+.settings-root.is-locked,
+#livestream-camera-settings.is-locked {
+  opacity: 0.6;
 }
 
 .loading-note {
@@ -2014,6 +2039,77 @@ select {
 
 .setting-controls .select-shell > .icon {
   right: 6px;
+}
+
+.setting-row-combined {
+  grid-column: 1 / -1;
+}
+
+.combined-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.combined-control {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.combined-label {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.slider-setting {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.slider-setting input[type='range'] {
+  width: 100%;
+  height: 30px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.slider-setting input[type='range']:disabled {
+  cursor: not-allowed;
+}
+
+.slider-value {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.slider-endpoints {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.bitrate-slider-field {
+  min-width: 0;
+}
+
+.bitrate-slider-field .slider-setting {
+  gap: 4px;
 }
 
 .toggle {

@@ -1238,6 +1238,9 @@ async def test_dashboard_audio_denoise_spectrum_and_band_limit() -> None:
             'denoise-amount',
             'denoise-value',
             'denoise-hint',
+            'audio-rumble',
+            'rumble-cutoff',
+            'rumble-cutoff-value',
             'sound-band',
             'sound-band-custom',
             'sound-band-low',
@@ -1245,6 +1248,7 @@ async def test_dashboard_audio_denoise_spectrum_and_band_limit() -> None:
         ):
             assert f'id="{required_id}"' in html
         assert 'id="denoise-amount" type="range" min="0" max="100" step="1" value="0"' in html
+        assert 'id="rumble-cutoff" type="range" min="0" max="300" step="10" value="0"' in html
         assert 'aria-describedby="denoise-hint"' in html
         for option in ('full', 'low', 'mid', 'high', 'custom'):
             assert f'value="{option}"' in html
@@ -1264,11 +1268,13 @@ async def test_dashboard_audio_denoise_spectrum_and_band_limit() -> None:
             assert response.status == 200
             js = await response.text()
         for needle in (
-            'audioWorklet',
-            'addModule',
-            '/static/denoise-worklet.js',
-            'gopro-denoise',
-            'gopro-denoise',
+            'audio-processing',
+            'syncAudioProcessing',
+            'scheduleAudioProcessingSync',
+            'previewHlsUrl',
+            'PROCESSED_HLS_URL',
+            'rumbleHz',
+            'gopro-rumble-hz',
             'gopro-sound-band',
             'gopro-sound-band-low',
             'gopro-sound-band-high',
@@ -1276,7 +1282,6 @@ async def test_dashboard_audio_denoise_spectrum_and_band_limit() -> None:
             'computeBandLevelDb',
             'spectrum-canvas',
             'frequencyToX',
-            'linearRampToValueAtTime',
             'is-band-limited',
         ):
             assert needle in js
@@ -1482,8 +1487,8 @@ async def test_dashboard_audio_hpf_raw_analyser_and_calibration_ui() -> None:
             assert f'id="{required_id}"' in html
         assert 'id="audio-calibrate-button" class="calibrate-btn" type="button"' in html
         assert 'aria-label="Calibrate background noise floor (2.5 s)"' in html
-        assert '120 Hz hum filter + noise gate' in html
-        assert '120 Hz high-pass hum filter and noise gate' in html
+        assert 'Server denoise' in html
+        assert 'Rumble cut' in html
         assert 'aria-describedby="denoise-hint"' in html
 
         async with session.get(f'{base}/static/app.js') as response:
@@ -1507,8 +1512,6 @@ async def test_dashboard_audio_hpf_raw_analyser_and_calibration_ui() -> None:
             'applyCalibrationResult',
             'handleCalibrationClick',
             'cancelCalibration',
-            '120 : 10',
-            'gopro-denoise',
             'gopro-sound-band',
             'gopro-sound-limit-db',
         ):

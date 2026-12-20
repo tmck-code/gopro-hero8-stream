@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import secrets
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any
 from aiohttp import web
 
 from ..errors import CameraUnavailable, GoProError
+from .audio import AudioProcessor
 from .hls import HlsProxy
 from .monitor import MediaMtxMonitor
 from .service import Control
@@ -88,11 +90,14 @@ class WebServer:
         self.auth_token = auth_token
         self.hls_proxy: HlsProxy | None = HlsProxy(hls_upstream) if hls_upstream else None
         self.monitor = monitor
+        rtmp_url = os.environ.get('MEDIAMTX_RTMP_URL', 'rtmp://127.0.0.1:1935') if serve_ui else None
+        self.audio_processor: AudioProcessor | None = AudioProcessor(rtmp_url) if serve_ui else None
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
         self._control_closed = False
         self._hls_closed = False
         self._monitor_closed = False
+        self._audio_closed = False
 
     @staticmethod
     def _unauthorized() -> web.Response:
@@ -158,6 +163,8 @@ class WebServer:
         app.router.add_post('/api/stream/stop', self._stop_stream)
         app.router.add_post('/api/stream/release', self._release)
         app.router.add_post('/api/camera/sleep', self._sleep)
+        app.router.add_get('/api/audio-processing', self._audio_processing)
+        app.router.add_post('/api/audio-processing', self._configure_audio_processing)
         if self.hls_proxy is not None:
             app.router.add_get('/hls/{tail:.*}', self._hls)
         if self.serve_ui:
@@ -202,6 +209,9 @@ class WebServer:
                 if inspect.isawaitable(result):
                     await result
             self._monitor_closed = True
+        if not self._audio_closed and self.audio_processor is not None:
+            await self.audio_processor.close()
+            self._audio_closed = True
 
     async def run(self) -> None:
         await self.start()
@@ -223,6 +233,29 @@ class WebServer:
 
     async def _health(self, request: web.Request) -> web.Response:
         return web.json_response({'ok': True})
+
+    async def _audio_processing(self, request: web.Request) -> web.Response:
+        if self.audio_processor is None:
+            return web.json_response({
+                'available': False,
+                'denoise': 0,
+                'rumble_hz': 0,
+                'enabled': False,
+                'running': False,
+            })
+        return web.json_response(self.audio_processor.snapshot())
+
+    async def _configure_audio_processing(self, request: web.Request) -> web.Response:
+        if self.audio_processor is None:
+            raise GoProError('server-side audio processing is not available')
+        body = await _json_body(request)
+        current = self.audio_processor.snapshot()
+        try:
+            denoise = int(body.get('denoise', current['denoise']))
+            rumble_hz = int(body.get('rumble_hz', current['rumble_hz']))
+        except (TypeError, ValueError):
+            raise ValueError('denoise and rumble_hz must be integers') from None
+        return web.json_response(await self.audio_processor.configure(denoise, rumble_hz))
 
     async def _monitor_stats(self, request: web.Request) -> web.Response:
         if self.monitor is None:

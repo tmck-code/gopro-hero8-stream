@@ -18,7 +18,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 FROM debian:trixie-slim AS app
 WORKDIR /app
-RUN groupadd --system --gid 999 appuser \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 999 appuser \
     && useradd --system --gid 999 --uid 999 --create-home appuser
 
 COPY --link --from=uv-builder --chown=999:999 /app/.venv /app/.venv
