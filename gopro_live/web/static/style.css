@@ -1850,6 +1850,40 @@ select {
   opacity: 0.6;
 }
 
+.settings-save-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.settings-save-bar[hidden] {
+  display: none;
+}
+
+.settings-pending-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.settings-save-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.setting-row.pending .setting-name {
+  color: var(--standby);
+}
+
+.setting-status.pending {
+  color: var(--standby);
+}
+
 .loading-note {
   margin: 12px 2px;
   color: var(--muted);

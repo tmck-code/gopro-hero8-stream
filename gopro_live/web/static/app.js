@@ -111,6 +111,8 @@ const state = {
   resolvedUrl: '',
   filtering: false,
   categoryOpen: new Map(),
+  pendingSettings: new Map(),
+  settingsSaving: false,
   audioExpanded: false,
   statsExpanded: false,
   settingsOpen: false,
@@ -2403,20 +2405,40 @@ function updatePreview(camera) {
   }
 }
 
+function isStreamingLive() {
+  return Boolean(state.camera && state.camera.livestream && state.camera.livestream.streaming);
+}
+
 function updateSettingsLock(camera) {
-  const cam = camera || {};
-  const locked = Boolean(cam.livestream && cam.livestream.streaming);
+  const streaming = Boolean(camera && camera.livestream && camera.livestream.streaming);
   const note = byId('settings-lock-note');
-  if (note) note.hidden = !locked;
+  if (note) note.hidden = !streaming;
   for (const rootId of ['settings-root', 'livestream-camera-settings']) {
     const root = byId(rootId);
     if (!root) continue;
-    root.classList.toggle('is-locked', locked);
+    root.classList.remove('is-locked');
     root.querySelectorAll('select, input, button').forEach((control) => {
-      const saving = control.dataset.saving === '1';
-      control.disabled = locked ? !saving : saving;
+      control.disabled = control.dataset.saving === '1' || state.settingsSaving;
     });
   }
+  updateSettingsSaveBar();
+}
+
+function updateSettingsSaveBar() {
+  const bar = byId('settings-save-bar');
+  if (!bar) return;
+  const count = state.pendingSettings.size;
+  bar.hidden = count === 0;
+  setText('settings-pending-count', `${count} unsaved change${count === 1 ? '' : 's'}`);
+  const save = byId('settings-save-button');
+  const discard = byId('settings-discard-button');
+  if (save) {
+    save.disabled = state.settingsSaving || count === 0;
+    save.textContent = state.settingsSaving
+      ? 'Saving…'
+      : (isStreamingLive() ? 'Save & restart stream' : 'Save changes');
+  }
+  if (discard) discard.disabled = state.settingsSaving || count === 0;
 }
 
 function renderCamera(camera) {
@@ -2502,7 +2524,7 @@ function buildSelect(setting, row, status) {
   }
   select.value = String(setting.value);
   select.addEventListener('change', () => {
-    saveSetting(setting, select, row, status, Number(select.value));
+    stageSetting(setting, select, row, status, Number(select.value));
   });
   shell.append(select, makeIcon('i-chevron-down'));
   return { element: shell, control: select };
@@ -2539,7 +2561,7 @@ function buildSlider(setting, row, status) {
   });
   input.addEventListener('change', () => {
     const opt = options[Number(input.value)] || options[0];
-    if (opt) saveSetting(setting, input, row, status, Number(opt.value));
+    if (opt) stageSetting(setting, input, row, status, Number(opt.value));
   });
   const endpoints = document.createElement('div');
   endpoints.className = 'slider-endpoints';
@@ -2572,8 +2594,9 @@ function buildToggle(setting, row, status) {
   text.dataset.toggleLabel = '1';
   text.textContent = toggleDisplayLabel(setting, setting.value);
   input.addEventListener('change', () => {
-    text.textContent = toggleDisplayLabel(setting, input.checked ? 1 : 0);
-    saveSetting(setting, input, row, status, input.checked ? 1 : 0);
+    const value = input.checked ? 1 : 0;
+    text.textContent = toggleDisplayLabel(setting, value);
+    stageSetting(setting, input, row, status, value);
   });
   wrapper.append(input, track, text);
   return { element: wrapper, control: input };
@@ -2826,8 +2849,51 @@ function refreshSettingControl(setting, control) {
   control.value = String(setting.value);
 }
 
-async function saveSetting(setting, control, row, status, newValue) {
-  const previous = setting.value;
+function settingLabelForValue(setting, value) {
+  const opt = (setting.options || []).find((item) => Number(item.value) === Number(value));
+  return opt ? String(opt.label) : String(value);
+}
+
+function stageSetting(setting, control, row, status, newValue) {
+  const existing = state.pendingSettings.get(setting.key);
+  const original = existing ? existing.original : { value: setting.value, label: setting.label };
+  if (Number(newValue) === Number(original.value)) {
+    setting.value = original.value;
+    setting.label = original.label;
+    state.pendingSettings.delete(setting.key);
+    refreshSettingControl(setting, control);
+    row.classList.remove('pending', 'error', 'saved');
+    row.dataset.search = searchText(setting);
+    status.className = 'setting-status';
+    status.textContent = '';
+    status.title = '';
+    updateCategoryGlances();
+    updateSettingsSaveBar();
+    return;
+  }
+  setting.value = newValue;
+  setting.label = settingLabelForValue(setting, newValue);
+  state.settings.set(setting.key, setting);
+  state.pendingSettings.set(setting.key, {
+    setting,
+    control,
+    row,
+    status,
+    value: newValue,
+    original,
+  });
+  row.classList.remove('saved', 'error');
+  row.classList.add('pending');
+  row.dataset.search = searchText(setting);
+  status.className = 'setting-status pending';
+  status.textContent = 'Unsaved';
+  status.title = '';
+  updateCategoryGlances();
+  updateSettingsSaveBar();
+}
+
+async function commitPendingSetting(item) {
+  const { setting, control, row, status, value } = item;
   control.dataset.saving = '1';
   control.disabled = true;
   row.classList.remove('saved', 'error');
@@ -2837,40 +2903,97 @@ async function saveSetting(setting, control, row, status, newValue) {
   try {
     const data = await api(`/api/settings/${encodeURIComponent(setting.key)}`, {
       method: 'POST',
-      body: { value: newValue },
+      body: { value: item.value },
     });
     const saved = data && data.setting ? data.setting : null;
     if (saved) {
       Object.assign(setting, saved);
-      state.settings.set(setting.key, setting);
     } else {
-      setting.value = newValue;
-      setting.label = String(newValue);
+      setting.value = item.value;
+      setting.label = String(item.value);
     }
+    state.settings.set(setting.key, setting);
+    const current = state.pendingSettings.get(setting.key);
+    if (current && Number(current.value) === Number(value)) state.pendingSettings.delete(setting.key);
     refreshSettingControl(setting, control);
     row.dataset.search = searchText(setting);
+    row.classList.remove('pending', 'error');
+    row.classList.add('saved');
     updateCategoryGlances();
     status.className = 'setting-status saved';
     status.textContent = 'Saved';
-    row.classList.add('saved');
     window.setTimeout(() => {
       if (status.textContent === 'Saved') {
         status.textContent = '';
         status.className = 'setting-status';
       }
     }, 1600);
+    return true;
   } catch (err) {
-    setting.value = previous;
-    refreshSettingControl(setting, control);
+    row.classList.add('error');
     status.className = 'setting-status error';
     status.textContent = 'Error';
     status.title = err.message;
-    row.classList.add('error');
     showToast(err.message, 'error');
+    return false;
   } finally {
     delete control.dataset.saving;
-    updateSettingsLock(state.camera);
   }
+}
+
+async function savePendingSettings() {
+  if (state.settingsSaving || state.pendingSettings.size === 0) return;
+  state.settingsSaving = true;
+  const wasStreaming = isStreamingLive();
+  const restartPayload = wasStreaming ? (state.progress.lastPayload || buildStreamPayload()) : null;
+  let restartNeeded = false;
+  updateSettingsLock(state.camera);
+  try {
+    if (wasStreaming) {
+      try {
+        await api('/api/stream/release', { method: 'POST', body: {} });
+      } catch (err) {
+        showToast(`Could not stop stream: ${err.message}`, 'error');
+        return;
+      }
+      restartNeeded = true;
+    }
+    for (const item of Array.from(state.pendingSettings.values())) {
+      await commitPendingSetting(item);
+    }
+  } finally {
+    if (restartNeeded) {
+      const payload = restartPayload || buildStreamPayload();
+      if (payload) {
+        try {
+          await runStreamStart(payload);
+        } catch (err) {
+          showToast(`Could not restart stream: ${err.message}`, 'error');
+        }
+      }
+    }
+    state.settingsSaving = false;
+    updateSettingsLock(state.camera);
+    updateSettingsSaveBar();
+  }
+}
+
+function discardPendingSettings() {
+  if (state.settingsSaving) return;
+  for (const item of state.pendingSettings.values()) {
+    const { setting, control, row, status, original } = item;
+    setting.value = original.value;
+    setting.label = original.label;
+    refreshSettingControl(setting, control);
+    row.classList.remove('pending', 'error', 'saved');
+    row.dataset.search = searchText(setting);
+    status.className = 'setting-status';
+    status.textContent = '';
+    status.title = '';
+  }
+  state.pendingSettings.clear();
+  updateCategoryGlances();
+  updateSettingsSaveBar();
 }
 
 function refreshErrorOverlay() {
@@ -3734,6 +3857,10 @@ function init() {
   if (settingsToggle) settingsToggle.addEventListener('click', () => setSettingsDrawer(!state.settingsOpen));
   const settingsClose = byId('settings-close-button');
   if (settingsClose) settingsClose.addEventListener('click', () => setSettingsDrawer(false));
+  const settingsSave = byId('settings-save-button');
+  if (settingsSave) settingsSave.addEventListener('click', savePendingSettings);
+  const settingsDiscard = byId('settings-discard-button');
+  if (settingsDiscard) settingsDiscard.addEventListener('click', discardPendingSettings);
   const settingsBackdrop = byId('settings-backdrop');
   if (settingsBackdrop) settingsBackdrop.addEventListener('click', () => setSettingsDrawer(false));
   const progressHide = byId('progress-hide-button');

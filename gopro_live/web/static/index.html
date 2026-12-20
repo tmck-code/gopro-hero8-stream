@@ -393,7 +393,7 @@
         <input id="settings-search" type="search" placeholder="Filter settings" autocomplete="off">
       </label>
       <p id="missing-note" class="missing-note" hidden></p>
-      <p id="settings-lock-note" class="settings-lock-note" hidden>Stop the live stream to change camera settings.</p>
+      <p id="settings-lock-note" class="settings-lock-note" hidden>Changing settings while live will stop and restart the stream when you save.</p>
       <div class="settings-body">
         <section class="host-bridge" aria-labelledby="host-bridge-title">
           <h3 id="host-bridge-title" class="host-bridge-title">Host bridge</h3>
@@ -497,6 +497,13 @@
         <section id="settings-root" class="settings-root" aria-live="polite">
           <p class="loading-note">Loading camera settings…</p>
         </section>
+      </div>
+      <div id="settings-save-bar" class="settings-save-bar" hidden>
+        <span id="settings-pending-count" class="settings-pending-count">No unsaved changes</span>
+        <div class="settings-save-actions">
+          <button id="settings-discard-button" class="btn btn-ghost" type="button" aria-label="Discard unsaved settings changes" title="Discard unsaved settings changes">Discard</button>
+          <button id="settings-save-button" class="btn btn-primary" type="button" aria-label="Save settings changes" title="Save settings changes">Save changes</button>
+        </div>
       </div>
     </aside>
   </div>
